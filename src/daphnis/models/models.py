@@ -87,7 +87,7 @@ DEEPSEEK_MODELS = (
     ModelInfo(
         id="deepseek-flash",
         provider="deepseek",
-        web=WebCapability(native_search=True, native_fetch=True, provider_search=True, provider_paid=True),
+        web=WebCapability(native_search=True, native_fetch=True),
         context_window=1_048_576,
         max_output_tokens=393_216,
         default_output_tokens=65_536,
@@ -101,7 +101,6 @@ DEEPSEEK_MODELS = (
     ModelInfo(
         id="deepseek-v4-pro",
         provider="deepseek",
-        web=WebCapability(provider_search=True, provider_paid=True),
         context_window=1_048_576,
         max_output_tokens=393_216,
         default_output_tokens=65_536,

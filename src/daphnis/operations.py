@@ -119,15 +119,15 @@ class Operations:
     def web_settings(self, session_id: str) -> dict[str, Any]:
         runtime = self._runtime(session_id)
         session = runtime.session
-        plan = self._app._web_plan(runtime)
-        capability = self.model(session_id).web
+        plan, has_paid_option, reason = self._app._web_plan_status(runtime)
         return {
             "enabled": session.web_enabled,
             "mode": plan.mode.value,
             "native_fetch": plan.native.fetch,
             "local_fetch": plan.local_fetch,
-            "paid": session.web_paid_provider == session.provider,
-            "has_paid_option": capability.native_paid or capability.provider_paid,
+            "paid": session.provider in session.web_paid_providers,
+            "has_paid_option": has_paid_option,
+            "reason": reason,
         }
 
     async def set_web(self, enabled: bool, paid: bool, *, session_id: str) -> None:
@@ -137,9 +137,11 @@ class Operations:
         if not isinstance(enabled, bool) or not isinstance(paid, bool):
             raise TypeError("联网开关和付费授权须为布尔值。")
         session = runtime.session
+        providers = tuple(item for item in session.web_paid_providers if item != session.provider)
+        if paid:
+            providers = (*providers, session.provider)
         await app._update_session(runtime, replace(
-            session, web_enabled=enabled,
-            web_paid_provider=session.provider if paid else None,
+            session, web_enabled=enabled, web_paid_providers=providers,
         ))
 
     def set_approval_mode(self, mode: ApprovalMode | str, *, session_id: str) -> None:

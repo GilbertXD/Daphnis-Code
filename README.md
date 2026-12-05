@@ -21,6 +21,7 @@ cp .env.example .env
 | `LLM_MODEL` | 启动时使用的模型 ID，从对应厂商的[模型目录](src/daphnis/models/models.py)中选择 |
 | `MIMO_BASE_URL`、`MIMO_API_KEY` | MiMo 的服务地址和 API Key |
 | `DEEPSEEK_BASE_URL`、`DEEPSEEK_API_KEY` | DeepSeek 的服务地址和 API Key |
+| `TAVILY_API_KEY` | 可选的 Tavily API Key，用于不带原生联网能力的模型启用联网搜索 |
 | `DAPHNIS_MCP_CONFIG` | 可选的旧版 MCP JSON 导入文件，见[配置示例](docs/tools.md#mcp-配置与生命周期) |
 
 示例默认使用 `mimo-v2.6-flash`。如需在 Web 中切换到另一个厂商，配置该厂商对应的服务地址和 API Key。

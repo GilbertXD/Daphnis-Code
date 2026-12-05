@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from ..errors import ValidationError
 from ..web_access import source_url
 from .compatibility import Compatibility
 from .deepseek_files import DeepSeekFiles
@@ -52,6 +53,11 @@ def _event(choice: dict) -> dict | None:
     return None
 
 
+def _validate_mixed_request(body: dict) -> None:
+    if body.get("tools") and body.get("reasoning_effort") in ("none", "low"):
+        raise ValidationError("DeepSeek native web search with function tools requires high/max thinking.")
+
+
 COMPATIBILITY = Compatibility(
     field_mappings={
         "output_limit": "max_tokens",
@@ -66,7 +72,9 @@ COMPATIBILITY = Compatibility(
         protocol="deepseek/chat-completions",
         history_field="server_tool_calls",
         native_fee=0,
-        mixed_requires_thinking=True,
+        blocked_mixed_thinking=("off", "low"),
+        mixed_hint="与本地工具共用 DeepSeek 原生联网时，请将思考档位设为 on、high 或 max",
+        request_validator=_validate_mixed_request,
         usage_fields=("server_tool_use", "tool_search", "tool_fetch", None),
         activity=_activity,
         reasoning_prefix=_step_reasoning,

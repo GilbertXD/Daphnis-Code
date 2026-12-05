@@ -397,7 +397,7 @@ class ToolExecutor:
             )
             policy = _execution_decision(
                 operation,
-                ApprovalMode.AUTO if name in {"ask_user", "activate_mcp"} else self._mode,
+                ApprovalMode.AUTO if name in {"ask_user", "activate_mcp", "web_search"} else self._mode,
                 trusted=(binding.session_id, name) in self._trusted,
                 forced=forced,
             )

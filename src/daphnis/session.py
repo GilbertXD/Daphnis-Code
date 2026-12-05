@@ -55,7 +55,7 @@ class Session:
     prompt_groups: tuple[PromptGroup, ...] = ()
     disabled_mcp_tools: tuple[str, ...] = ()
     web_enabled: bool = False
-    web_paid_provider: str | None = None
+    web_paid_providers: tuple[str, ...] = ()
 
     @property
     def recovery(self) -> RecoveryState | None:
@@ -68,8 +68,12 @@ class Session:
     def __post_init__(self) -> None:
         if type(self.web_enabled) is not bool:
             raise TypeError("Session web_enabled must be a boolean.")
-        if self.web_paid_provider is not None and not isinstance(self.web_paid_provider, str):
+        if isinstance(self.web_paid_providers, str) or not isinstance(self.web_paid_providers, tuple):
+            raise TypeError("Session web_paid_providers must be a tuple of provider names.")
+        if any(not isinstance(item, str) or not item.strip() for item in self.web_paid_providers):
             raise ValueError("Invalid paid web provider.")
+        if len(set(self.web_paid_providers)) != len(self.web_paid_providers):
+            raise ValueError("Duplicate paid web provider.")
         for name in ("id", "provider", "model_id"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():

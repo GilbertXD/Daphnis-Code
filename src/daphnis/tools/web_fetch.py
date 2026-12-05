@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+import zlib
 from pathlib import PurePosixPath
 
 import httpx
@@ -10,11 +11,19 @@ from lxml.etree import LxmlError
 from ..mcp.public_http import is_public_ip
 from ..web_access import source_url
 from .approval import ToolError
-from .web_search import thread_finished
 
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_CHARS = 20_000
 _REDIRECTS = {301, 302, 303, 307, 308}
+_TEXT_MEDIA = {"text/plain", "text/markdown", "text/x-markdown", "application/json"}
+_ALLOWED_MEDIA = _TEXT_MEDIA | {"text/html", "application/xhtml+xml"}
+_USER_AGENT = "Mozilla/5.0 (compatible; Daphnis/0.1; +https://github.com/GilbertXD/Daphnis-Code)"
+
+
+def _thread_finished(slots: asyncio.Semaphore, task: asyncio.Task) -> None:
+    slots.release()
+    if not task.cancelled():
+        task.exception()
 
 
 class PinnedHTTP(httpx.AsyncHTTPTransport):
@@ -62,6 +71,40 @@ def _html(body: bytes, url: str) -> tuple[str, str]:
     return title, body or ""
 
 
+async def _read_bounded_body(response: httpx.Response, encoding: str) -> bytes:
+    if encoding in ("", "identity"):
+        data = bytearray()
+        async for chunk in response.aiter_raw():
+            if len(data) + len(chunk) > _MAX_BYTES:
+                raise ToolError("fetch_too_large", "The webpage exceeds the 2 MiB request limit.")
+            data.extend(chunk)
+        return bytes(data)
+
+    wbits = 16 + zlib.MAX_WBITS if encoding == "gzip" else zlib.MAX_WBITS
+    decompressor = zlib.decompressobj(wbits)
+    raw_size = 0
+    data = bytearray()
+    try:
+        async for chunk in response.aiter_raw():
+            raw_size += len(chunk)
+            if raw_size > _MAX_BYTES:
+                raise ToolError("fetch_too_large", "The webpage exceeds the 2 MiB request limit.")
+            if not chunk:
+                continue
+            remaining = _MAX_BYTES - len(data)
+            piece = decompressor.decompress(chunk, remaining + 1)
+            if len(data) + len(piece) > _MAX_BYTES or decompressor.unconsumed_tail:
+                raise ToolError("fetch_too_large", "The webpage exceeds the 2 MiB request limit.")
+            data.extend(piece)
+        tail = decompressor.flush(_MAX_BYTES - len(data) + 1)
+        if len(data) + len(tail) > _MAX_BYTES:
+            raise ToolError("fetch_too_large", "The webpage exceeds the 2 MiB request limit.")
+        data.extend(tail)
+    except zlib.error:
+        raise ToolError("fetch_failed", "The compressed webpage could not be decoded.") from None
+    return bytes(data)
+
+
 class WebFetch:
     def __init__(self) -> None:
         self._slots = asyncio.Semaphore(4)
@@ -75,7 +118,7 @@ class WebFetch:
                 async with self._slots:
                     final, response, data = await self._read(raw_url)
                 media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-                if media in {"text/plain", "text/markdown", "text/x-markdown"}:
+                if media in _TEXT_MEDIA:
                     title = PurePosixPath(final.path).name or final.host
                     try:
                         markdown = data.decode(response.encoding or "utf-8", errors="replace")
@@ -84,7 +127,7 @@ class WebFetch:
                 else:
                     await self._parsers.acquire()
                     task = asyncio.create_task(asyncio.to_thread(_html, data, str(final)))
-                    task.add_done_callback(lambda done: thread_finished(self._parsers, done))
+                    task.add_done_callback(lambda done: _thread_finished(self._parsers, done))
                     title, markdown = await asyncio.shield(task)
         except (httpx.TimeoutException, TimeoutError):
             raise ToolError("fetch_timeout", "The webpage request timed out.") from None
@@ -106,13 +149,17 @@ class WebFetch:
     @staticmethod
     async def _read(raw_url: str) -> tuple[httpx.URL, httpx.Response, bytes]:
         url = httpx.URL(raw_url).copy_with(fragment=None)
+        headers = {
+            "Accept": "text/html, text/markdown, text/plain, application/json",
+            "Accept-Encoding": "gzip, deflate",
+            "User-Agent": _USER_AGENT,
+        }
         for _ in range(5):
             address = await _resolve(url)
             async with (
                 httpx.AsyncClient(transport=PinnedHTTP(address), trust_env=False,
                                   follow_redirects=False, timeout=8) as client,
-                client.stream("GET", url, headers={"Accept": "text/html, text/plain, text/markdown",
-                                                    "Accept-Encoding": "identity"}) as response,
+                client.stream("GET", url, headers=headers) as response,
             ):
                 if response.status_code in _REDIRECTS:
                     if not (location := response.headers.get("location")):
@@ -122,14 +169,11 @@ class WebFetch:
                 if response.status_code != 200:
                     raise ToolError("fetch_http", f"The webpage returned HTTP {response.status_code}.")
                 media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-                if media not in {"text/html", "application/xhtml+xml", "text/plain", "text/markdown", "text/x-markdown"}:
-                    raise ToolError("fetch_content_type", "Only HTML, Markdown and plain text pages can be read.")
-                if response.headers.get("content-encoding", "identity").lower() != "identity":
-                    raise ToolError("fetch_content_encoding", "The server did not return an uncompressed page.")
-                data = bytearray()
-                async for chunk in response.aiter_raw():
-                    if len(data) + len(chunk) > _MAX_BYTES:
-                        raise ToolError("fetch_too_large", "The webpage exceeds the 2 MiB request limit.")
-                    data.extend(chunk)
-                return url, response, bytes(data)
+                if media not in _ALLOWED_MEDIA:
+                    raise ToolError("fetch_content_type", "Only HTML, Markdown, plain text, and JSON pages can be read.")
+                encoding = response.headers.get("content-encoding", "").strip().lower()
+                if encoding not in ("", "identity", "gzip", "deflate"):
+                    raise ToolError("fetch_content_encoding", "The server returned an unsupported content encoding.")
+                data = await _read_bounded_body(response, encoding)
+                return url, response, data
         raise ToolError("fetch_redirect", "The webpage exceeded the redirect limit.")

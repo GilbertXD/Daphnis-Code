@@ -70,6 +70,7 @@ from .models import (
 from .models.documents import DocumentAdapter, DocumentInputError
 from .models.models import validate_catalog
 from .models.requests import require_document_input, require_image_input
+from .models.web_compatibility import WEB_MESSAGE_FIELDS, safe_message
 from .prompt_groups import PromptGroup, PromptInput
 from .response import ResponseAccumulator, _response_choice
 from .session import Session
@@ -625,20 +626,32 @@ class Agent:
         image_reserve = 0
         unknown_documents = 0
         text_messages = []
+        web = (
+            getattr(self._client, "web_compatibility", None)
+            if (self._native_web.search or self._native_web.fetch)
+            else None
+        )
         for message in messages:
             image_reserve += sum(
                 model.image_token_estimator(image.width, image.height) for image in message.get(IMAGE_REFS, ())
             )
             unknown_documents += len(message.get(DOCUMENT_REFS, ()))
-            if IMAGE_REFS in message or DOCUMENT_REFS in message:
-                text_messages.append({key: value for key, value in message.items() if key not in (IMAGE_REFS, DOCUMENT_REFS)})
-            else:
-                text_messages.append(message)
+            cleaned = (
+                {key: value for key, value in message.items() if key not in (IMAGE_REFS, DOCUMENT_REFS)}
+                if IMAGE_REFS in message or DOCUMENT_REFS in message
+                else message
+            )
+            if not cleaned.keys().isdisjoint(WEB_MESSAGE_FIELDS):
+                cleaned = safe_message(cleaned, web=web)
+            text_messages.append(cleaned)
+        budget_body = body
+        if web is not None and body.get("tool_choice") in (None, "auto") and (native_tools := web.tools_for(self._native_web)):
+            budget_body = {**body, "tools": [*(body.get("tools") or ()), *native_tools]}
         default_output_tokens = (
             None if self._custom_compatibility else model.output_reserve_for(body.get("thinking_mode"))
         )
         return request_budget(
-            text_messages, body, model.context_window, counter=model.token_counter,
+            text_messages, budget_body, model.context_window, counter=model.token_counter,
             default_output_tokens=default_output_tokens,
             settings=self.compaction_settings,
             image_reserve=image_reserve,

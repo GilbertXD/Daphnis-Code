@@ -227,6 +227,7 @@ class WebTests(unittest.TestCase):
             ops = Operations(Application(
                 workspace=self.workspace, provider="deepseek", model_id="deepseek-flash",
                 history=self.history, connections=connections, interactive=True,
+                tavily_api_key="test-tavily-key",
             ))
             self.bridge = Bridge(ops, Redactor((ACCESS, API_KEY)))
             return self.bridge
@@ -604,14 +605,15 @@ class WebTests(unittest.TestCase):
     def test_web_settings_are_session_scoped(self):
         initial = self.snapshot()
         sid = initial["session_id"]
-        self.assertEqual(initial["state"]["web"]["mode"], "disabled")
+        self.command("model", sid, provider="deepseek", model_id="deepseek-v4-pro")
+        self.assertEqual(self.snapshot(sid)["state"]["web"]["mode"], "disabled")
         self.command("web_settings", sid, enabled=True, paid=False)
         configured = self.snapshot(sid)["state"]["web"]
         self.assertEqual((configured["enabled"], configured["mode"], configured["paid"]),
-                         (True, "generic", False))
+                         (True, "tavily", False))
         other = self.command("new", sid)["session_id"]
         self.assertEqual(self.snapshot(other)["state"]["web"]["mode"], "disabled")
-        self.assertEqual(self.snapshot(sid)["state"]["web"]["mode"], "generic")
+        self.assertEqual(self.snapshot(sid)["state"]["web"]["mode"], "tavily")
 
     def test_access_session_and_configuration(self):
         with (

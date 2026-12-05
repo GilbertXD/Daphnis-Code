@@ -94,6 +94,10 @@ class ChatClient:
         """Close the underlying HTTP client."""
         await self._http.aclose()
 
+    @property
+    def web_compatibility(self):
+        return self._compatibility.web if self._compatibility is not None else None
+
     def _prepare_request(
         self,
         *,

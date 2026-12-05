@@ -317,10 +317,7 @@ class Compatibility:
                 for message in messages
             ]
         if self.web and native_web:
-            if (self.web.mixed_requires_thinking and result.get("tools")
-                and (result.get("reasoning_effort") == "none" or result.get("thinking") == {"type": "disabled"})
-            ):
-                raise ValidationError("This model requires thinking to combine native web and function tools.")
+            self.web.validate_request(result)
             self.web.request(result, native_web)
 
         if self._validator is not None:

@@ -9,17 +9,14 @@ from urllib.parse import urlsplit
 class WebMode(StrEnum):
     DISABLED = "disabled"
     NATIVE = "native"
-    PROVIDER = "provider"
-    GENERIC = "generic"
+    TAVILY = "tavily"
 
 
 @dataclass(frozen=True)
 class WebCapability:
     native_search: bool = False
     native_fetch: bool = False
-    provider_search: bool = False
     native_paid: bool = False
-    provider_paid: bool = False
 
 
 @dataclass(frozen=True)
@@ -36,23 +33,31 @@ class WebPlan:
 
     @property
     def local_search(self) -> bool:
-        return self.mode in (WebMode.PROVIDER, WebMode.GENERIC)
+        return self.mode is WebMode.TAVILY
 
 
 def choose_web(
-    enabled: bool, capability: WebCapability, *, supports_tools: bool,
-    native_available: bool, provider_available: bool, allow_paid: bool,
+    enabled: bool,
+    capability: WebCapability,
+    *,
+    supports_tools: bool,
+    native_available: bool,
+    tavily_available: bool,
+    allow_paid: bool,
 ) -> WebPlan:
     if not enabled:
         return WebPlan()
-    if capability.native_search and native_available and (allow_paid or not capability.native_paid):
-        return WebPlan(WebMode.NATIVE, NativeWeb(search=True, fetch=capability.native_fetch),
-                       local_fetch=supports_tools and not capability.native_fetch)
-    if not supports_tools:
+    if capability.native_search:
+        if native_available and (allow_paid or not capability.native_paid):
+            return WebPlan(
+                WebMode.NATIVE,
+                NativeWeb(search=True, fetch=capability.native_fetch),
+                local_fetch=supports_tools and not capability.native_fetch,
+            )
         return WebPlan()
-    if capability.provider_search and provider_available and (allow_paid or not capability.provider_paid):
-        return WebPlan(WebMode.PROVIDER, local_fetch=True)
-    return WebPlan(WebMode.GENERIC, local_fetch=True)
+    if supports_tools and tavily_available:
+        return WebPlan(WebMode.TAVILY, local_fetch=True)
+    return WebPlan()
 
 
 def source_url(value: Any) -> str | None:

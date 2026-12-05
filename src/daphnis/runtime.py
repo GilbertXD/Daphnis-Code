@@ -30,6 +30,7 @@ async def open_operations(
         provider=provider,
         model_id=model_id,
         connections=connections,
+        tavily_api_key=(os.getenv("TAVILY_API_KEY") or "").strip() or None,
         **environment_context_options(),
         interactive=True,
         observe_model_io=observe_model_io,

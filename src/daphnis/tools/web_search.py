@@ -1,21 +1,22 @@
-"""Bounded public web searches through DDGS or a selected provider."""
+"""Bounded public web searches through Tavily or a provider backend."""
 
 import asyncio
-import os
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import urlsplit
-from urllib.request import getproxies
 
-from ddgs import DDGS
-from ddgs.exceptions import DDGSException, RatelimitException, TimeoutException
+import httpx
 
 from ..web_access import source_url
 from .approval import ToolError
 
 MAX_QUERY = 128
 MAX_RESULTS = 10
-Search = Callable[[str, int], Awaitable[list[dict[str, str]]]]
+TIME_RANGES = ("day", "week", "month", "year")
+TOPICS = ("general", "news")
+_MAX_RESPONSE_BYTES = 256 * 1024
+_TAVILY_URL = "https://api.tavily.com/search"
+Search = Callable[..., Awaitable[list[dict[str, str]]]]
 
 
 def results(items: list[Any], limit: int, *, link: str, excerpt: str) -> list[dict[str, str]]:
@@ -24,63 +25,91 @@ def results(items: list[Any], limit: int, *, link: str, excerpt: str) -> list[di
         if not isinstance(item, dict) or not (url := source_url(item.get(link))) or url in found:
             continue
         title, snippet = item.get("title"), item.get(excerpt)
-        found[url] = {
+        entry = {
             "url": url,
-            "title": title[:300] if isinstance(title, str) else url[:300],
+            "title": title[:300] if isinstance(title, str) and title else url[:300],
             "snippet": snippet[:1200] if isinstance(snippet, str) else "",
         }
+        if isinstance(published := item.get("published_date"), str) and published.strip():
+            entry["published_date"] = published.strip()[:64]
+        found[url] = entry
         if len(found) == limit:
             break
     return list(found.values())
 
 
-def thread_finished(slots: asyncio.Semaphore, task: asyncio.Task) -> None:
-    slots.release()
-    if not task.cancelled():
-        task.exception()
+class TavilySearch:
+    """Reusable HTTP client for the Tavily Search API."""
 
-
-class GenericSearch:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        url: str = _TAVILY_URL,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        key = api_key.strip() if isinstance(api_key, str) else ""
+        if not key:
+            raise ValueError("Tavily API key must be a non-empty string.")
+        self._api_key = key
+        self._url = url
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
         self._slots = asyncio.Semaphore(3)
 
-    async def __call__(self, query: str, limit: int) -> list[dict[str, str]]:
-        try:
-            async with asyncio.timeout(15):
-                await self._slots.acquire()
-                work = asyncio.create_task(asyncio.to_thread(self._search, query, limit))
-                work.add_done_callback(lambda done: thread_finished(self._slots, done))
-                return await asyncio.shield(work)
-        except TimeoutError:
-            raise ToolError("search_timeout", "Search timed out; any late result is discarded.") from None
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=10.0, transport=self._transport)
+        return self._client
 
-    @staticmethod
-    def _search(query: str, limit: int) -> list[dict[str, str]]:
-        proxy = os.getenv("DAPHNIS_SEARCH_PROXY") or os.getenv("DDGS_PROXY") or getproxies().get("https")
-        if proxy:
-            try:
-                address = urlsplit(proxy)
-                if address.scheme not in {"http", "https", "socks5", "socks5h"} or not address.hostname:
-                    raise ValueError()
-                if address.port == 0:
-                    raise ValueError()
-            except ValueError:
-                raise ToolError("search_proxy", "The configured search proxy URL is invalid.") from None
+    async def aclose(self) -> None:
+        if self._client is not None:
+            client, self._client = self._client, None
+            await client.aclose()
+
+    async def __call__(
+        self,
+        query: str,
+        limit: int,
+        *,
+        time_range: str | None = None,
+        topic: str | None = None,
+    ) -> list[dict[str, str]]:
+        payload: dict[str, Any] = {"query": query, "max_results": limit, "search_depth": "basic"}
+        if time_range is not None:
+            payload["time_range"] = time_range
+        if topic is not None:
+            payload["topic"] = topic
         try:
-            items = DDGS(proxy=proxy, timeout=5).text(query, max_results=limit, backend="duckduckgo,brave,mojeek")
-        except RatelimitException:
-            raise ToolError("search_rate_limit", "The search engine is rate limiting requests.") from None
-        except TimeoutException:
-            raise ToolError("search_timeout", "The search engine timed out.") from None
-        except (DDGSException, OSError, ValueError) as exc:
-            detail = str(exc).lower()
-            if "proxy" in detail:
-                raise ToolError("search_proxy", "The configured search proxy could not be used.") from None
-            if "no results" in detail:
-                return []
-            if "429" in detail or "ratelimit" in detail:
-                raise ToolError("search_rate_limit", "The search engine is rate limiting requests.") from None
-            if "timeout" in detail or "timed out" in detail:
-                raise ToolError("search_timeout", "The search engine timed out.") from None
-            raise ToolError("search_unavailable", "The search engine is unavailable.") from None
-        return results(items, limit, link="href", excerpt="body")
+            async with (
+                asyncio.timeout(15),
+                self._slots,
+                self._http().stream(
+                    "POST",
+                    self._url,
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                    json=payload,
+                ) as response,
+            ):
+                    if response.status_code in (401, 403):
+                        raise ToolError("search_auth", "The Tavily API key was rejected.")
+                    if response.status_code == 429:
+                        raise ToolError("search_rate_limit", "Tavily is rate limiting search requests.")
+                    if response.status_code != 200:
+                        raise ToolError("search_failed", f"Tavily returned HTTP {response.status_code}.")
+                    data = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(data) + len(chunk) > _MAX_RESPONSE_BYTES:
+                            raise ToolError("search_response_too_large", "Tavily response exceeds 256 KiB.")
+                        data.extend(chunk)
+        except (TimeoutError, httpx.TimeoutException):
+            raise ToolError("search_timeout", "Tavily search timed out.") from None
+        except httpx.HTTPError:
+            raise ToolError("search_unavailable", "Tavily search is unavailable.") from None
+        try:
+            value = json.loads(data)
+        except (ValueError, RecursionError):
+            value = None
+        if not isinstance(value, dict) or not isinstance(items := value.get("results"), list):
+            raise ToolError("search_bad_response", "Tavily returned an invalid results list.")
+        return results(items, limit, link="url", excerpt="content")

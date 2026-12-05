@@ -294,7 +294,7 @@ class History:
             enabled_tools=session.enabled_tools,
             disabled_mcp_tools=session.disabled_mcp_tools,
             web_enabled=session.web_enabled,
-            web_paid_provider=session.web_paid_provider,
+            web_paid_providers=session.web_paid_providers,
             title=session.title,
             compaction=session.compaction,
             system_prompt=session.system_prompt,
@@ -316,8 +316,8 @@ class History:
         interrupted_tool_group(data["messages"])
         if validated.web_enabled:
             data["web_enabled"] = True
-        if validated.web_paid_provider is not None:
-            data["web_paid_provider"] = validated.web_paid_provider
+        if validated.web_paid_providers:
+            data["web_paid_providers"] = list(validated.web_paid_providers)
         if validated.disabled_mcp_tools:
             data["disabled_mcp_tools"] = list(validated.disabled_mcp_tools)
         if validated.title is not None:
@@ -385,6 +385,9 @@ class History:
         disabled_mcp_tools = data.get("disabled_mcp_tools", [])
         if not isinstance(disabled_mcp_tools, list):
             raise TypeError("Session disabled_mcp_tools must be a JSON array.")
+        web_paid_providers = data.get("web_paid_providers", [])
+        if not isinstance(web_paid_providers, list):
+            raise TypeError("Session web_paid_providers must be a JSON array.")
         checkpoint = data.get("compaction")
         if checkpoint is not None:
             if not isinstance(checkpoint, dict) or checkpoint.keys() != {"through", "summary"}:
@@ -410,7 +413,7 @@ class History:
             enabled_tools=tuple(canonical_tool_name(name) for name in enabled_tools),
             disabled_mcp_tools=tuple(disabled_mcp_tools),
             web_enabled=data.get("web_enabled", data.get("web_preference") in ("auto", "generic")),
-            web_paid_provider=data.get("web_paid_provider"),
+            web_paid_providers=tuple(web_paid_providers),
             messages=messages,
             usage=UsageTotals.from_dict(data["usage"]),
             _saved_revision=(session_id, sha256(raw).hexdigest()),

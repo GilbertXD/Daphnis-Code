@@ -150,6 +150,7 @@ class UsageTracker:
         self.session = self._base = totals
         self._requests: dict[tuple[bool, int], UsageTotals | None] = {}
         self._web: dict[tuple[int, str], UsageTotals] = {}
+        self._web_seen: set[int] = set()
 
     def observe(self, event: Event) -> None:
         if event.session_id != self.session_id:
@@ -160,6 +161,7 @@ class UsageTracker:
             self.turn = UsageTotals()
             self._requests.clear()
             self._web.clear()
+            self._web_seen.clear()
             return
         is_title = event.data.get("purpose") == "title"
         maintenance = event.data.get("maintenance") is True
@@ -168,25 +170,28 @@ class UsageTracker:
             self.turn_id = event.turn_id
             self._requests.clear()
             self._web.clear()
+            self._web_seen.clear()
         if not is_title and event.turn_id != self.turn_id:
             return
         key = (is_title, event.data["request_number"])
         if event.name == "web.activity":
-            self._web.setdefault((key[1], ""), _web_totals(None))
+            self._web_seen.add(key[1])
         elif event.name == "tool.finished":
             if not isinstance(data := event.data.get("web_usage"), dict):
                 return
             self._web[key[1], event.data["tool_call_id"]] = _web_totals(data)
         elif event.name == "model.finished":
             response = event.data.get("response") or {}
-            activity = any(
+            activity = key[1] in self._web_seen or any(
                 message.get("web_sources") or message.get("web_activity")
                 for choice in response.get("choices", []) if isinstance(choice, dict)
                 and isinstance(message := choice.get("message"), dict)
             )
             data = (response.get("usage") or {}).get("web")
-            if activity or data is not None:
+            if data is not None:
                 self._web[key[1], ""] = _web_totals(data)
+            elif activity and (key[1], "") not in self._web:
+                self._web[key[1], ""] = _web_totals(None)
         else:
             self._requests.setdefault(key, None)
             # Null/missing usage is not a new snapshot; an empty object is.

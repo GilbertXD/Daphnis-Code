@@ -330,7 +330,10 @@ function WebPanel({ settings, provider, disabled, notice, apply }: {
   settings: WebSettings; provider: string; disabled: boolean; notice: string
   apply: (enabled: boolean, paid: boolean) => Promise<boolean>
 }) {
-  const labels = { native: '厂商原生', provider: '厂商搜索 API', generic: '通用搜索', disabled: '关闭' }
+  const labels = {
+    native: '厂商原生', tavily: 'Tavily 搜索',
+    disabled: settings.enabled ? '不可用' : '关闭',
+  }
   return <div className="mcp-panel">
     <label><input type="checkbox" role="switch" checked={settings.enabled} disabled={disabled}
       onChange={(event) => void apply(event.currentTarget.checked, settings.paid)} /> 联网搜索</label>
@@ -338,6 +341,7 @@ function WebPanel({ settings, provider, disabled, notice, apply }: {
       {settings.native_fetch && ' · 原生网页阅读'}
       {settings.local_fetch && ' · 本地网页阅读'}
     </p>
+    {settings.reason && <p className="muted">{settings.reason}</p>}
     {settings.has_paid_option && <label>
       <input type="checkbox" checked={settings.paid} disabled={disabled}
         onChange={(event) => void apply(settings.enabled, event.currentTarget.checked)} />

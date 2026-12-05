@@ -128,11 +128,12 @@ export type ToolCall = { id: string; function: { name: string; arguments: string
 export type LoadedSkill = { id: string; name: string }
 export type WebSettings = {
   enabled: boolean
-  mode: 'native' | 'provider' | 'generic' | 'disabled'
+  mode: 'native' | 'tavily' | 'disabled'
   native_fetch: boolean
   local_fetch: boolean
   paid: boolean
   has_paid_option: boolean
+  reason?: string | null
 }
 export type WebSource = { title: string; url: string }
 export type WebActivity = {
