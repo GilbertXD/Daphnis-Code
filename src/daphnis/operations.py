@@ -26,7 +26,7 @@ from .mcp import TOOL_PREFIX, MCPConnection, MCPStatus, validate_prompt_request
 from .mcp.resources import expand_resource_template
 from .mcp_store import MCPServerConfig
 from .memory import MemoryEntry, MemoryNotFoundError
-from .models import ModelInfo, list_models
+from .models import PROVIDERS, ModelInfo, list_models
 from .project import Project
 from .prompt_groups import PromptGroup, PromptInput
 from .session import Session
@@ -163,20 +163,14 @@ class Operations:
         return checkpoint.through if checkpoint else 0
 
     def configured(self, provider: str) -> bool:
-        return provider in self._app._connections
+        return provider in PROVIDERS and provider in self._app._connections
 
     def list_models(self, session_id: str) -> dict[str, tuple[ModelInfo, ...]]:
+        self._runtime(session_id)
         catalog = self._app._catalog
-        model = self.model(session_id)
-        providers = dict.fromkeys(
-            ("deepseek", "mimo", *(item.provider for item in catalog), model.provider)
-        )
-        groups = {
-            provider: list_models(provider, catalog=catalog) for provider in providers
+        return {
+            provider: list_models(provider, catalog=catalog) for provider in PROVIDERS
         }
-        if model not in groups[model.provider]:
-            groups[model.provider] = (*groups[model.provider], model)
-        return groups
 
     async def set_model(self, provider: str, model_id: str, *, session_id: str) -> str:
         app = self._app

@@ -51,7 +51,7 @@ class RetrievalTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=response)
 
         history = History(directory / "history")
-        state = Session(directory, "compatible", "model-a", enabled_tools=("history_search", "history_read"))
+        state = Session(directory, "deepseek", "model-a", enabled_tools=("history_search", "history_read"))
         state.messages.add_user("The orchid budget was 62500.")
         state.messages.add_assistant("Recorded.")
         state.messages.add_user("Next topic.")
@@ -59,9 +59,9 @@ class RetrievalTests(unittest.IsolatedAsyncioTestCase):
         state.compaction = CompactionCheckpoint(2, '{"goals":"budget","progress":"","files":"","next_steps":""}')
         history.save(state)
         app = Application(
-            workspace=directory, provider="compatible", model_id="model-a", catalog=CATALOG,
+            workspace=directory, provider="deepseek", model_id="model-a", catalog=CATALOG,
             history=history,
-            connections={"compatible": {"base_url": "https://model.test", "transport": httpx.MockTransport(handler)}},
+            connections={"deepseek": {"base_url": "https://model.test", "transport": httpx.MockTransport(handler)}},
         )
         self.addAsyncCleanup(app.close)
         ops = Operations(app)
@@ -88,7 +88,7 @@ class RetrievalTests(unittest.IsolatedAsyncioTestCase):
             {"role": "user", "content": "current orchid prompt"},
         ])
         with tempfile.TemporaryDirectory() as directory:
-            session = Session(workspace=Path(directory), provider="compatible", model_id="fixture", messages=messages)
+            session = Session(workspace=Path(directory), provider="deepseek", model_id="fixture", messages=messages)
             index = engine.index(session.id, messages, redactor)
             self.assertIs(engine.index(session.id, messages, redactor), index)
             self.assertIsNot(engine.index("another", messages, redactor), index)

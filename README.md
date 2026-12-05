@@ -17,12 +17,13 @@ cp .env.example .env
 
 | 变量 | 用途 |
 | --- | --- |
-| `LLM_PROVIDER` | 启动时使用的厂商，取值为 `deepseek`、`mimo` 或 `compatible` |
-| `LLM_MODEL` | 启动时使用的模型 ID。DeepSeek 和 MiMo 使用[仓库中的模型目录](src/daphnis/models/models.py) |
-| `LLM_BASE_URL`、`LLM_API_KEY` | 启动厂商的服务地址和 API Key |
+| `LLM_PROVIDER` | 启动时使用的厂商，取值为 `mimo` 或 `deepseek` |
+| `LLM_MODEL` | 启动时使用的模型 ID，从对应厂商的[模型目录](src/daphnis/models/models.py)中选择 |
+| `MIMO_BASE_URL`、`MIMO_API_KEY` | MiMo 的服务地址和 API Key |
+| `DEEPSEEK_BASE_URL`、`DEEPSEEK_API_KEY` | DeepSeek 的服务地址和 API Key |
 | `DAPHNIS_MCP_CONFIG` | 可选的旧版 MCP JSON 导入文件，见[配置示例](docs/tools.md#mcp-配置与生命周期) |
 
-需要在运行中切换厂商时，分别设置 `DEEPSEEK_BASE_URL` / `DEEPSEEK_API_KEY`、`MIMO_BASE_URL` / `MIMO_API_KEY` 或 `COMPATIBLE_BASE_URL` / `COMPATIBLE_API_KEY`。同一厂商的专用地址和密钥配置优先于通用配置。各厂商使用独立的连接和密钥。`compatible` 支持填写任意兼容 Chat Completions 的模型 ID，未登记模型的工具和思考能力默认为未知。
+示例默认使用 `mimo-v2.6-flash`。如需在 Web 中切换到另一个厂商，配置该厂商对应的服务地址和 API Key。
 
 ## Web 使用
 

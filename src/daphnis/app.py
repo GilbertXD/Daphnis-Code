@@ -48,9 +48,9 @@ from .models import (
     MODELS,
     CapabilityError,
     ModelInfo,
+    get_model,
     provider_compatibility,
     require_tools,
-    resolve_model,
 )
 from .models.documents import DocumentAdapter
 from .models.models import validate_catalog
@@ -288,9 +288,9 @@ class Application:
         return self._clients[provider]
 
     def _model_for(self, provider: str, model_id: str) -> ModelInfo:
-        self._connection(provider)
         provider_compatibility(provider)
-        return resolve_model(provider, model_id, catalog=self._catalog)
+        self._connection(provider)
+        return get_model(provider, model_id, catalog=self._catalog)
 
     @staticmethod
     def _validate_thinking(model: ModelInfo, mode: str | None) -> None:
@@ -325,7 +325,7 @@ class Application:
         return self._document_adapters[provider]
 
     def _session_model(self, session: Session) -> ModelInfo:
-        return resolve_model(session.provider, session.model_id, catalog=self._catalog)
+        return get_model(session.provider, session.model_id, catalog=self._catalog)
 
     def _ensure_open(self) -> None:
         if self._closed:

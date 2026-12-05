@@ -36,7 +36,7 @@ from daphnis.turn_state import (
 from daphnis.usage import UsageTotals
 
 CATALOG = tuple(
-    ModelInfo(id=name, provider="compatible", supports_tools=True, thinking_modes=())
+    ModelInfo(id=name, provider="deepseek", supports_tools=True, thinking_modes=())
     for name in ("model-a", "model-b")
 )
 
@@ -44,18 +44,18 @@ CATALOG = tuple(
 def make_client(handler):
     return ChatClient(
         base_url="https://model.test/v1",
-        compatibility=provider_compatibility("compatible"),
+        compatibility=provider_compatibility("deepseek"),
         transport=httpx.MockTransport(handler),
     )
 
 
 def make_agent(client, **options):
-    return Agent(client=client, provider="compatible", catalog=CATALOG, **options)
+    return Agent(client=client, provider="deepseek", catalog=CATALOG, **options)
 
 
 def session(model_id="model-a"):
     return Session(
-        workspace="/tmp/daphnis-project", provider="compatible", model_id=model_id
+        workspace="/tmp/daphnis-project", provider="deepseek", model_id=model_id
     )
 
 
@@ -904,9 +904,9 @@ class AgentCoreTests(unittest.IsolatedAsyncioTestCase):
         async with make_client(handler) as client:
             agent = Agent(
                 client=client,
-                provider="compatible",
+                provider="deepseek",
                 catalog=(
-                    ModelInfo(id="plain", provider="compatible", supports_tools=False),
+                    ModelInfo(id="plain", provider="deepseek", supports_tools=False),
                 ),
                 tools=registry(),
             )

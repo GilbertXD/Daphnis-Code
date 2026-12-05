@@ -168,7 +168,7 @@ class CodeSearchTests(unittest.IsolatedAsyncioTestCase):
         self.tools = create_tools(search_excluded_directory=history, attachment_store=attachments,
                                   skill_state_paths=(history.parent / "skills.json", history.parent / "skills.lock")).select(
             ["glob", "grep"], mode=ApprovalMode.FULL,
-        ).bind(session=Session(self.workspace, "compatible", "test"), events=EventBus(), turn_id="turn")
+        ).bind(session=Session(self.workspace, "deepseek", "test"), events=EventBus(), turn_id="turn")
         self.assertEqual((await self.execute("glob", pattern="**/*"))["matches"], ["visible.py"])
         self.assertEqual((await self.execute("grep", pattern="PRIVATE_FIXTURE"))["matches"], [])
         for path in ("data/skills/off", "data/sessions", "alias", ".daphnis/skills/off"):

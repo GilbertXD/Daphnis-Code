@@ -46,7 +46,7 @@ def diff(path, old, new):
 
 
 def bound(workspace, *, approval=None, names=None, events=None):
-    state = Session(workspace=workspace, provider="compatible", model_id="test")
+    state = Session(workspace=workspace, provider="deepseek", model_id="test")
     tools = create_tools(approval=approval)
     if names is not None:
         tools = tools.select(names)
@@ -964,17 +964,17 @@ class ToolsTests(unittest.IsolatedAsyncioTestCase):
                 transport=httpx.MockTransport(handler),
             ) as client:
                 state = Session(
-                    workspace=workspace, provider="compatible", model_id="test"
+                    workspace=workspace, provider="deepseek", model_id="test"
                 )
                 tools = create_tools(approval=approve_change).select(
                     ["read_file", "write_file", "replace_text", "apply_patch"]
                 )
                 result = await Agent(
                     client=client,
-                    provider="compatible",
+                    provider="deepseek",
                     catalog=(
                         ModelInfo(
-                            id="test", provider="compatible", supports_tools=True
+                            id="test", provider="deepseek", supports_tools=True
                         ),
                     ),
                     tools=tools,

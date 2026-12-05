@@ -46,12 +46,8 @@ def prepare_request_options(
     tools: list[dict[str, Any]] | None = None,
     output_limit: int | None = None,
     extra_body: dict[str, Any] | None = None,
-    custom_compatibility: bool = False,
 ) -> dict[str, Any]:
-    """Prepare ChatClient extra_body before applying the connection's mappings.
-
-    Set custom_compatibility when the client uses explicit compatibility rules.
-    """
+    """Prepare ChatClient extra_body before applying the connection's mappings."""
     if extra_body is not None and not isinstance(extra_body, dict):
         raise TypeError("extra_body must be a dictionary or None.")
     body = {} if extra_body is None else extra_body.copy()
@@ -73,11 +69,6 @@ def prepare_request_options(
             raise CapabilityError(
                 f"Thinking mode {thinking_mode!r} is unsupported for "
                 f"{model.id!r}; available options: {modes!r}."
-            )
-        if model.provider == "compatible" and not custom_compatibility:
-            raise ValueError(
-                "Generic thinking requires an explicit Compatibility mapping "
-                "for thinking_mode."
             )
         body["thinking_mode"] = thinking_mode
     if output_limit is not None:

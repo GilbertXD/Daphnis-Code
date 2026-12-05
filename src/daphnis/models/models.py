@@ -160,15 +160,3 @@ def get_model(
     if len(matches) > 1:
         raise ValueError(f"Duplicate model registration: {(provider, model_id)!r}.")
     return matches[0]
-
-
-def resolve_model(
-    provider: str, model_id: str, *, catalog: Sequence[ModelInfo] = MODELS
-) -> ModelInfo:
-    """Resolve model capabilities, allowing unregistered generic model IDs."""
-    try:
-        return get_model(provider, model_id, catalog=catalog)
-    except KeyError:
-        if provider == "compatible":
-            return ModelInfo(id=model_id, provider=provider)
-        raise

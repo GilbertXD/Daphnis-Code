@@ -414,7 +414,7 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             env = {
                 "LLM_PROVIDER": "deepseek",
                 "LLM_MODEL": "deepseek-flash",
-                "LLM_BASE_URL": "https://model.test",
+                "DEEPSEEK_BASE_URL": "https://model.test",
             }
             good, broken = root / "good", root / "broken"
             good.mkdir()
@@ -689,7 +689,7 @@ asyncio.run(main())
                 return pending.details
 
             try:
-                with patch.dict(os.environ, {"LLM_API_KEY": "synthetic-test-key"}):
+                with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "synthetic-test-key"}):
                     await ops.connect_mcp(
                         "demo", sys.executable, [str(DEMO), directory]
                     )

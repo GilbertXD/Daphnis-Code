@@ -117,14 +117,14 @@ class MemorySystemTests(unittest.IsolatedAsyncioTestCase):
         )
         app = Application(
             workspace=workspace_a,
-            provider="compatible",
+            provider="deepseek",
             model_id="model-a",
             catalog=CATALOG,
             history=history,
             interactive=True,
             embedding=embedding,
             connections={
-                "compatible": {
+                "deepseek": {
                     "base_url": "https://model.test",
                     "api_key": secret,
                     "transport": httpx.MockTransport(model_handler),
@@ -230,7 +230,7 @@ class MemorySystemTests(unittest.IsolatedAsyncioTestCase):
         await store.write_entry(
             root, scope="global", title="Secret note", content="canary-memory-token", redactor=Redactor(()),
         )
-        session = Session(workspace=root, provider="compatible", model_id="fixture")
+        session = Session(workspace=root, provider="deepseek", model_id="fixture")
         tools = create_tools(memory_store=store).bind(session=session, events=EventBus(), turn_id="t1")
 
         target_file = str(memory_dir / "global.json")
@@ -291,13 +291,13 @@ class MemorySystemTests(unittest.IsolatedAsyncioTestCase):
         async def open_bridge():
             app = Application(
                 workspace=ws_a,
-                provider="compatible",
+                provider="deepseek",
                 model_id="model-a",
                 catalog=CATALOG,
                 history=History(root / "sessions"),
                 interactive=True,
                 connections={
-                    "compatible": {
+                    "deepseek": {
                         "base_url": "https://model.test",
                         "api_key": secret,
                         "transport": httpx.MockTransport(lambda req: httpx.Response(200, json=reply("ok"))),
