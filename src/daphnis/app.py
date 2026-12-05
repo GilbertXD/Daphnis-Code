@@ -43,13 +43,14 @@ from .mcp import (
     MCPStartConfigError,
 )
 from .mcp_store import MCPServerConfig, MCPStore
+from .memory import MemoryStore
 from .models import (
     MODELS,
     CapabilityError,
     ModelInfo,
+    get_model,
     provider_compatibility,
     require_tools,
-    resolve_model,
 )
 from .models.documents import DocumentAdapter
 from .models.models import validate_catalog
@@ -155,6 +156,7 @@ class Application:
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
         self._history = history if history is not None else History()
+        self._memory = MemoryStore(self._history.directory.parent / "memory")
         self._skills = SkillStore(self._history.directory.parent)
         self._mcp_store = MCPStore(self._history.directory.parent / "mcp.json")
         self._interactive = interactive
@@ -275,9 +277,9 @@ class Application:
         return self._clients[provider]
 
     def _model_for(self, provider: str, model_id: str) -> ModelInfo:
-        self._connection(provider)
         provider_compatibility(provider)
-        return resolve_model(provider, model_id, catalog=self._catalog)
+        self._connection(provider)
+        return get_model(provider, model_id, catalog=self._catalog)
 
     @staticmethod
     def _validate_thinking(model: ModelInfo, mode: str | None) -> None:
@@ -312,7 +314,7 @@ class Application:
         return self._document_adapters[provider]
 
     def _session_model(self, session: Session) -> ModelInfo:
-        return resolve_model(session.provider, session.model_id, catalog=self._catalog)
+        return get_model(session.provider, session.model_id, catalog=self._catalog)
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -619,6 +621,7 @@ class Application:
             redactor=self._history_redactor,
             search_excluded_directory=self._history.directory,
             attachment_store=self._history.attachments,
+            memory_directory=self._memory.directory,
             skill_state_paths=(self._skills.state_path, self._skills.lock_path),
             connections=(
                 server

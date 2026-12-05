@@ -165,6 +165,7 @@ class ToolExecutor:
         redactor: Redactor | None = None,
         search_excluded_directory: Path | None = None,
         attachment_store: AttachmentStore | None = None,
+        memory_directory: Path | None = None,
         skill_state_paths: tuple[Path, ...] = (),
         retrieval: RetrievalEngine,
     ) -> None:
@@ -181,6 +182,7 @@ class ToolExecutor:
         self._redactor = redactor if redactor is not None else Redactor(())
         self._search_excluded_directory = search_excluded_directory
         self._attachment_store = attachment_store
+        self._memory_directory = memory_directory
         self._skill_state_paths = tuple(_lock_path(path) for path in skill_state_paths)
         self._retrieval = retrieval
 
@@ -207,6 +209,7 @@ class ToolExecutor:
             redactor=self._redactor,
             search_excluded_directory=self._search_excluded_directory,
             attachment_store=self._attachment_store,
+            memory_directory=self._memory_directory,
             skill_state_paths=self._skill_state_paths,
             retrieval=self._retrieval,
         )
@@ -233,6 +236,7 @@ class ToolExecutor:
             redactor=self._redactor,
             search_excluded_directory=self._search_excluded_directory,
             attachment_store=self._attachment_store,
+            memory_directory=self._memory_directory,
             skill_state_paths=self._skill_state_paths,
             retrieval=self._retrieval,
         )
@@ -328,6 +332,7 @@ class ToolExecutor:
                 operation = prepare_search(
                     arguments, binding.workspace.path, excluded=self._search_excluded_directory,
                     attachment_directory=self._attachment_store.directory if self._attachment_store else None,
+                    memory_directory=self._memory_directory,
                     approval_mode=self._mode,
                 )
             elif name in {"glob", "grep"}:
@@ -335,6 +340,7 @@ class ToolExecutor:
                 private = tuple(path for path in (
                     self._search_excluded_directory,
                     self._attachment_store.directory if self._attachment_store else None,
+                    self._memory_directory,
                     *self._skill_state_paths,
                     *self._mcp_state_paths,
                     *(directory / name for directory in state_directories for name in ("skills", "mcp.json")),
@@ -349,6 +355,11 @@ class ToolExecutor:
                 for target in operation.targets for path in (target.path, target.requested)
             ):
                 raise ToolError("sensitive_path", "Use the Session attachment tools to access uploaded snapshots.")
+            if self._memory_directory is not None and any(
+                path.is_relative_to(self._memory_directory)
+                for target in operation.targets for path in (target.path, target.requested)
+            ):
+                raise ToolError("sensitive_path", "Saved memory can only be accessed through Web management.")
             if any(
                 _lock_path(path) in self._skill_state_paths
                 for target in operation.targets for path in (target.path, target.requested)
@@ -451,6 +462,7 @@ def create_tools(
     redactor: Redactor | None = None,
     search_excluded_directory: Path | None = None,
     attachment_store: AttachmentStore | None = None,
+    memory_directory: Path | None = None,
     skill_state_paths: tuple[Path, ...] = (),
 ) -> ToolExecutor:
     """Build the tool catalogue; use select() to choose the enabled subset."""
@@ -697,6 +709,7 @@ def create_tools(
         registry, approval=approval, question=question, mcp_tools=mcp_tools, trusted=trusted, redactor=redactor,
         activate_mcp=activate_mcp, mcp_unverified=mcp_unverified, mcp_state_paths=mcp_state_paths,
         search_excluded_directory=search_excluded_directory, attachment_store=attachment_store,
+        memory_directory=memory_directory,
         skill_state_paths=skill_state_paths,
         retrieval=RetrievalEngine(),
     )

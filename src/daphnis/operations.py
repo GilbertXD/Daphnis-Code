@@ -25,7 +25,8 @@ from .history import SessionLease, finish_io
 from .mcp import TOOL_PREFIX, MCPConnection, MCPStatus, validate_prompt_request
 from .mcp.resources import expand_resource_template
 from .mcp_store import MCPServerConfig
-from .models import ModelInfo, list_models
+from .memory import MemoryEntry, MemoryNotFoundError
+from .models import PROVIDERS, ModelInfo, list_models
 from .project import Project
 from .prompt_groups import PromptGroup, PromptInput
 from .session import Session
@@ -162,20 +163,14 @@ class Operations:
         return checkpoint.through if checkpoint else 0
 
     def configured(self, provider: str) -> bool:
-        return provider in self._app._connections
+        return provider in PROVIDERS and provider in self._app._connections
 
     def list_models(self, session_id: str) -> dict[str, tuple[ModelInfo, ...]]:
+        self._runtime(session_id)
         catalog = self._app._catalog
-        model = self.model(session_id)
-        providers = dict.fromkeys(
-            ("deepseek", "mimo", *(item.provider for item in catalog), model.provider)
-        )
-        groups = {
-            provider: list_models(provider, catalog=catalog) for provider in providers
+        return {
+            provider: list_models(provider, catalog=catalog) for provider in PROVIDERS
         }
-        if model not in groups[model.provider]:
-            groups[model.provider] = (*groups[model.provider], model)
-        return groups
 
     async def set_model(self, provider: str, model_id: str, *, session_id: str) -> str:
         app = self._app
@@ -269,6 +264,46 @@ class Operations:
         """Remove the managed copy and its state record in the selected scope."""
         workspace = Path(self._runtime(session_id).session.workspace)
         await finish_io(asyncio.to_thread(self._app._skills.remove, skill_id, workspace))
+
+    def list_memories(self, session_id: str) -> tuple[MemoryEntry, ...]:
+        """List global and current-workspace long-term memories."""
+        workspace = Path(self._runtime(session_id).session.workspace)
+        return self._app._memory.list_all(workspace, redactor=self._app._history_redactor)
+
+    async def save_memory(
+        self,
+        *,
+        scope: str,
+        title: str,
+        content: str,
+        tags: Sequence[str] = (),
+        entry_id: str | None = None,
+        session_id: str,
+    ) -> MemoryEntry:
+        if scope not in ("global", "project"):
+            raise ValueError("记忆作用域须为 global 或 project。")
+        workspace = Path(self._runtime(session_id).session.workspace)
+        try:
+            return await self._app._memory.write_entry(
+                workspace,
+                scope=scope,
+                title=title,
+                content=content,
+                tags=tags,
+                entry_id=entry_id,
+                redactor=self._app._history_redactor,
+            )
+        except MemoryNotFoundError as exc:
+            raise ValueError(str(exc)) from None
+
+    async def remove_memory(self, entry_id: str, scope: str, *, session_id: str) -> None:
+        if scope not in ("global", "project"):
+            raise ValueError("记忆作用域须为 global 或 project。")
+        workspace = Path(self._runtime(session_id).session.workspace)
+        try:
+            await self._app._memory.delete_entry(workspace, scope=scope, entry_id=entry_id)
+        except MemoryNotFoundError as exc:
+            raise ValueError(str(exc)) from None
 
     async def connect_mcp(
         self,

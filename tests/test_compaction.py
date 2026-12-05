@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -42,6 +43,7 @@ SUMMARY = json.dumps({
     "goals": "Update a file", "progress": "Inspected the workspace",
     "files": "app.py", "next_steps": "Run checks",
 })
+TEXT_MODEL = ModelInfo("model-a", "deepseek", supports_tools=False)
 
 
 def summary_records(messages):
@@ -67,8 +69,9 @@ class ManualCompactionTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             history = History(Path(directory) / "history")
             app = Application(
-                workspace=directory, provider="compatible", model_id="model-a", history=history,
-                connections={"compatible": {
+                workspace=directory, provider="deepseek", model_id="model-a", history=history,
+                catalog=(TEXT_MODEL,),
+                connections={"deepseek": {
                     "base_url": "https://model.test/v1", "transport": httpx.MockTransport(handler),
                 }},
             )
@@ -290,7 +293,7 @@ class ManualCompactionTests(unittest.IsolatedAsyncioTestCase):
             (True, ["retrieval", "history_read"], True),
         ):
             with self.subTest(compacted=compacted, names=names), tempfile.TemporaryDirectory() as directory:
-                state = Session(directory, "compatible", "model-a")
+                state = Session(directory, "deepseek", "model-a")
                 state.messages.add_user("earlier original text")
                 state.messages.add_assistant("earlier response")
                 state.messages.add_user("recent user turn")
@@ -304,7 +307,7 @@ class ManualCompactionTests(unittest.IsolatedAsyncioTestCase):
 
                 async with make_client(handler) as client:
                     agent = Agent(
-                        client=client, provider="compatible", catalog=CATALOG,
+                        client=client, provider="deepseek", catalog=CATALOG,
                         tools=create_tools().select(names),
                     )
                     result = await agent.run(session=state, prompt="Continue.")
@@ -475,11 +478,11 @@ class ManualCompactionTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             history = History(Path(directory) / "history")
             app = Application(
-                workspace=directory, provider="compatible", model_id="model-a",
-                connections={"compatible": {
+                workspace=directory, provider="deepseek", model_id="model-a",
+                connections={"deepseek": {
                     "base_url": "https://model.test/v1", "transport": httpx.MockTransport(handler),
                 }},
-                history=history,
+                history=history, catalog=(TEXT_MODEL,),
             )
             self.addAsyncCleanup(app.close)
             ops = Operations(app)
@@ -581,13 +584,13 @@ class ManualCompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(compactor.cut(raw, None, tail_budget=lambda *_: None, keep_latest_input_for={4}))
 
 
-SMALL_MODEL = ModelInfo("model-a", "compatible", context_window=1200, supports_tools=True)
+SMALL_MODEL = ModelInfo("model-a", "deepseek", context_window=1200, supports_tools=True)
 
 
 class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_preview_reads_omitted_text_by_original_message_id(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        state = Session(directory, "compatible", "model-a")
+        state = Session(directory, "deepseek", "model-a")
         secret = "synthetic-connection-value"
         content = json.dumps({"content": "a" * 300 + secret + " critical middle " + "b" * 400})
         state.messages.add_user("Earlier request")
@@ -622,7 +625,7 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
         tools = create_tools(redactor=Redactor([secret])).select(["retrieval", "history_read"])
         async with make_client(handler) as client:
             agent = Agent(
-                client=client, provider="compatible", catalog=CATALOG, tools=tools,
+                client=client, provider="deepseek", catalog=CATALOG, tools=tools,
                 compaction_settings=CompactionSettings(auto_enabled=False),
             )
             result = await agent.run(session=state, prompt="Read the omitted text")
@@ -644,10 +647,10 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=reply(SUMMARY if summary else "finished"))
 
         settings = CompactionSettings(threshold_mode="tokens", threshold_value=420)
-        model = ModelInfo("model-a", "compatible", context_window=2000)
+        model = ModelInfo("model-a", "deepseek", context_window=2000)
         async with make_client(handler) as client:
             agent = Agent(
-                client=client, provider="compatible", catalog=(model,),
+                client=client, provider="deepseek", catalog=(model,),
                 compaction_settings=settings,
             )
             result = await agent.run(session=state, prompt="continue", output_limit=30)
@@ -677,15 +680,15 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=reply())
 
         settings = CompactionSettings(threshold_mode="tokens", threshold_value=420)
-        model = ModelInfo("model-a", "compatible", context_window=2000)
+        model = ModelInfo("model-a", "deepseek", context_window=2000)
         async with ChatClient(
             base_url="https://model.test",
             compatibility=Compatibility(validator=validate),
             transport=httpx.MockTransport(handler),
         ) as client:
             agent = Agent(
-                client=client, provider="compatible", catalog=(model,),
-                compaction_settings=settings,
+                client=client, provider="deepseek", catalog=(model,),
+                compaction_settings=settings, custom_compatibility=True,
             )
             agent.events.on("compaction.finished", finished.append)
             result = await agent.run(session=state, prompt="continue")
@@ -711,7 +714,7 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
 
         async with make_client(handler) as client:
             agent = Agent(
-                client=client, provider="compatible", catalog=(SMALL_MODEL,),
+                client=client, provider="deepseek", catalog=(SMALL_MODEL,),
                 compaction_settings=CompactionSettings(auto_enabled=False),
             )
             result = await agent.run(session=state, prompt="continue", output_limit=400)
@@ -736,7 +739,7 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
 
         async with make_client(handler) as client:
             agent = Agent(
-                client=client, provider="compatible", catalog=(SMALL_MODEL,), tools=registry(),
+                client=client, provider="deepseek", catalog=(SMALL_MODEL,), tools=registry(),
                 compaction_settings=CompactionSettings(threshold_mode="tokens", threshold_value=50),
             )
             with self.assertLogs("daphnis.agent", level="WARNING") as logged:
@@ -760,7 +763,7 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
 
         async with make_client(handler) as client:
             agent = Agent(
-                client=client, provider="compatible", catalog=(SMALL_MODEL,),
+                client=client, provider="deepseek", catalog=(SMALL_MODEL,),
                 max_primary_requests=2, max_maintenance_requests=1, max_total_requests=3,
             )
             outcome = await agent.run(session=state, prompt="continue")
@@ -796,7 +799,8 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
 
         async with make_client(handler) as client:
             agent = Agent(
-                client=client, provider="compatible", catalog=(SMALL_MODEL,),
+                client=client, provider="deepseek",
+                catalog=(replace(SMALL_MODEL, context_window=1_400),),
                 tools=registry(execute),
             )
             for event in ("compaction.finished", "compaction.committed", "context.budget"):
@@ -841,7 +845,7 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
                     return httpx.Response(500, json={"error": "server failure"})
 
                 async with make_client(handler) as client:
-                    agent = Agent(client=client, provider="compatible", catalog=(SMALL_MODEL,))
+                    agent = Agent(client=client, provider="deepseek", catalog=(SMALL_MODEL,))
                     agent.events.on("compaction.discarded", discarded.append)
                     task = asyncio.create_task(agent.run(session=state, prompt="continue"))
                     await asyncio.wait_for(entered.wait(), 1)
@@ -865,10 +869,11 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             history = History(Path(directory) / "history")
             app = Application(
-                workspace=directory, provider="compatible", model_id="model-a",
-                connections={"compatible": {
+                workspace=directory, provider="deepseek", model_id="model-a",
+                connections={"deepseek": {
                     "base_url": "https://model.test/v1", "transport": httpx.MockTransport(handler),
-                }}, history=history, catalog=(SMALL_MODEL,),
+                }}, history=history, catalog=(replace(SMALL_MODEL, context_window=1_500),),
+                compaction_settings=CompactionSettings(threshold_mode="tokens", threshold_value=1_100),
             )
             self.addAsyncCleanup(app.close)
             ops = Operations(app)
@@ -898,6 +903,7 @@ class AutomaticCompactionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await ops.send("continue again", stream=False, session_id=ops.initial_session_id)).status, TurnStatus.COMPLETED)
             restored = history.load(ops.initial_session_id)
             self.assertEqual(restored.messages.snapshot(), ops.message_snapshot(ops.initial_session_id))
+            self.assertIsNotNone(restored.compaction)
             self.assertEqual(restored.compaction, app._runtimes[app.initial_session_id].session.compaction)
 
 
@@ -924,7 +930,7 @@ class OverflowRecoveryTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=reply())
 
         async with make_client(handler) as client:
-            agent = Agent(client=client, provider="compatible", catalog=CATALOG, tools=registry(execute),
+            agent = Agent(client=client, provider="deepseek", catalog=CATALOG, tools=registry(execute),
                           max_total_requests=3)
             agent.events.on("context.overflow", recoveries.append)
             result = await agent.run(session=state, prompt="use a tool")
@@ -949,7 +955,7 @@ class OverflowRecoveryTests(unittest.IsolatedAsyncioTestCase):
             return stream_reply({"error": {"message": "This model's maximum context length is 1000 tokens."}})
 
         async with make_client(handler) as client:
-            agent = Agent(client=client, provider="compatible")
+            agent = Agent(client=client, provider="deepseek", catalog=CATALOG)
             agent.events.on("context.overflow", events.append)
             result = await agent.run(session=state, prompt="continue", stream=True)
         self.assertEqual(result.status, TurnStatus.FAILED)
@@ -977,7 +983,7 @@ class OverflowRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     return httpx.Response(status, json=payload)
 
                 async with make_client(handler) as client:
-                    agent = Agent(client=client, provider="compatible")
+                    agent = Agent(client=client, provider="deepseek", catalog=CATALOG)
                     agent.events.on("context.overflow", events.append)
                     result = await agent.run(session=session(), prompt="cannot reduce this")
                 self.assertEqual(result.status, TurnStatus.FAILED)
@@ -998,7 +1004,7 @@ class OverflowRecoveryTests(unittest.IsolatedAsyncioTestCase):
             )
 
         async with make_client(handler) as client:
-            agent = Agent(client=client, provider="compatible")
+            agent = Agent(client=client, provider="deepseek", catalog=CATALOG)
             agent.events.on("context.overflow", events.append)
             result = await agent.run(session=state, prompt="continue", stream=True)
         self.assertEqual(result.status, TurnStatus.FAILED)

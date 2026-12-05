@@ -97,7 +97,7 @@ class TokenBudgetTests(unittest.IsolatedAsyncioTestCase):
         body = {"tools": tools.definitions(), "output_limit": 30}
         total = request_budget(messages, body, None).input_tokens + 30
         window = (total * 100 + 94) // 95
-        model = ModelInfo("model-a", "compatible", context_window=window, supports_tools=True)
+        model = ModelInfo("model-a", "deepseek", context_window=window, supports_tools=True)
         bodies, events = [], []
 
         def handler(request):
@@ -106,7 +106,7 @@ class TokenBudgetTests(unittest.IsolatedAsyncioTestCase):
 
         async with make_client(handler) as client:
             agent = Agent(
-                client=client, provider="compatible", catalog=(model,), tools=tools,
+                client=client, provider="deepseek", catalog=(model,), tools=tools,
                 context=Context(system_prompt="system"),
             )
             agent.events.on("context.budget", events.append)
@@ -121,10 +121,10 @@ class TokenBudgetTests(unittest.IsolatedAsyncioTestCase):
         state = session()
         prompt = "中文" * 15
         total = request_budget([{"role": "user", "content": prompt}], {"output_limit": 30}, None)
-        model = ModelInfo("model-a", "compatible", context_window=total.input_tokens + 30)
+        model = ModelInfo("model-a", "deepseek", context_window=total.input_tokens + 30)
         async with make_client(lambda _: self.fail("Unexpected model request")) as client:
             agent = Agent(
-                client=client, provider="compatible", catalog=(model,),
+                client=client, provider="deepseek", catalog=(model,),
                 compaction_settings=CompactionSettings(auto_enabled=False),
             )
             result = await agent.run(session=state, prompt=prompt, output_limit=30)

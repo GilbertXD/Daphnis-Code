@@ -154,6 +154,7 @@ class CodeSearchTests(unittest.IsolatedAsyncioTestCase):
     async def test_private_storage_credentials_hard_links_and_symlinks_are_excluded(self):
         history = self.workspace / "data" / "sessions"
         attachments = AttachmentStore(history)
+        memory = history.parent / "memory"
         for hidden in (
             ".env", ".daphnis/skills/off/SKILL.md", "nested/.DAPHNIS/skills/off/SKILL.md",
             "data/skills/off/SKILL.md", "data/skills.json", "data/skills.lock", "data/mcp.json", "data/sessions/saved.txt",
@@ -161,18 +162,26 @@ class CodeSearchTests(unittest.IsolatedAsyncioTestCase):
             str((attachments.directory / "snapshot.txt").relative_to(self.workspace)),
         ):
             self.write(hidden, "PRIVATE_FIXTURE")
+        self.write("data/memory/global.json", "PRIVATE_FIXTURE_MEMORY_NOTE")
         self.write("visible.py", "PUBLIC_FIXTURE")
         (self.workspace / "alias").symlink_to(history, target_is_directory=True)
         (self.workspace / "link.txt").symlink_to(self.workspace / ".env")
         (self.workspace / "hard.txt").hardlink_to(self.workspace / ".env")
-        self.tools = create_tools(search_excluded_directory=history, attachment_store=attachments,
-                                  skill_state_paths=(history.parent / "skills.json", history.parent / "skills.lock")).select(
-            ["glob", "grep"], mode=ApprovalMode.FULL,
-        ).bind(session=Session(self.workspace, "compatible", "test"), events=EventBus(), turn_id="turn")
+        self.tools = create_tools(
+            search_excluded_directory=history, attachment_store=attachments, memory_directory=memory,
+            skill_state_paths=(history.parent / "skills.json", history.parent / "skills.lock"),
+        ).select(
+            ["glob", "grep", "search", "read_file"], mode=ApprovalMode.FULL,
+        ).bind(session=Session(self.workspace, "deepseek", "test"), events=EventBus(), turn_id="turn")
         self.assertEqual((await self.execute("glob", pattern="**/*"))["matches"], ["visible.py"])
         self.assertEqual((await self.execute("grep", pattern="PRIVATE_FIXTURE"))["matches"], [])
-        for path in ("data/skills/off", "data/sessions", "alias", ".daphnis/skills/off"):
+        for path in ("data/skills/off", "data/sessions", "data/memory", "alias", ".daphnis/skills/off"):
             self.assertEqual((await self.execute("grep", pattern=".", path=path))["error"]["code"], "sensitive_path")
+        direct_read = await self.execute("read_file", path="data/memory/global.json")
+        self.assertEqual(direct_read["error"]["code"], "sensitive_path")
+        self.assertEqual((await self.execute("search", query="PRIVATE_FIXTURE_MEMORY_NOTE"))["matches"], [])
+        direct_search = await self.execute("search", query="PRIVATE_FIXTURE", path="data/memory")
+        self.assertEqual(direct_search["error"]["code"], "sensitive_path")
         (self.workspace / "source-link").symlink_to(self.workspace, target_is_directory=True)
         self.assertEqual((await self.execute("glob", pattern="*", path="source-link"))["error"]["code"], "invalid_path")
 

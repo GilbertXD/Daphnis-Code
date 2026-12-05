@@ -24,10 +24,10 @@ class ContextConfigTests(unittest.TestCase):
                 threshold_mode = "tokens"
                 threshold_value = 131072
 
-                [models."compatible:proxy/model:version"]
+                [models."deepseek:deepseek-flash"]
                 context_window = 64000
 
-                [models."compatible:proxy/model:version".compaction]
+                [models."deepseek:deepseek-flash".compaction]
                 auto_enabled = false
                 """,
                 encoding="utf-8",
@@ -39,22 +39,23 @@ class ContextConfigTests(unittest.TestCase):
         self.assertEqual((settings.threshold_mode, settings.threshold_value), ("percent", 0.75))
         overrides = options["model_compaction_settings"]
         mimo = ("mimo", "mimo-v2.6-flash")
-        proxy = ("compatible", "proxy/model:version")
+        deepseek = ("deepseek", "deepseek-flash")
         self.assertEqual(overrides[mimo].threshold_mode, "tokens")
         self.assertEqual(overrides[mimo].threshold_value, 131072)
         self.assertEqual(overrides[mimo].recent_tokens, 1024)
-        self.assertEqual(overrides[proxy].threshold_value, 0.75)
-        self.assertFalse(overrides[proxy].auto_enabled)
+        self.assertEqual(overrides[deepseek].threshold_value, 0.75)
+        self.assertFalse(overrides[deepseek].auto_enabled)
         self.assertEqual(options["output_limits"], {mimo: 8192})
         catalog = {(model.provider, model.id): model for model in options["catalog"]}
-        self.assertEqual(catalog[proxy].context_window, 64000)
+        self.assertEqual(catalog[deepseek].context_window, 64000)
         self.assertEqual(catalog[mimo].max_output_tokens, 131072)
 
     def test_rejects_invalid_configuration(self):
         cases = (
             ("[compaction]\nthreshold_mode = 'tokens'", "threshold_value"),
             ("[compaction]\nthreshold_value = 75", "percent compaction threshold"),
-            ("[models.'compatible:proxy']\ncontext_window = true", "context_window"),
+            ("[models.'deepseek:deepseek-flash']\ncontext_window = true", "context_window"),
+            ("[models.'compatible:proxy']\ncontext_window = 64000", "模型目录"),
             ("[models.'mimo:mimo-v2.6-flash']\noutput_limit = 131073", "output_limit"),
             ("[models.'mimo:typo']", "模型目录"),
         )

@@ -23,7 +23,7 @@ from daphnis.attachments import (
 )
 from daphnis.errors import APIError
 from daphnis.history import History
-from daphnis.models import MODELS, get_model, resolve_model
+from daphnis.models import MODELS, ModelInfo, get_model
 from daphnis.models.image_budget import mimo_image_tokens
 from daphnis.session import Session
 from daphnis.token_budget import request_budget
@@ -60,7 +60,7 @@ class ImageBudgetTests(unittest.TestCase):
     def test_model_estimates_and_mimo_grid_boundaries(self):
         mimo = get_model("mimo", "mimo-v2.6-flash")
         deepseek = get_model("deepseek", "deepseek-flash")
-        compatible = resolve_model("compatible", "unregistered")
+        custom = ModelInfo("custom-vision", "deepseek", supports_image=True)
         for dims, expected in (
             ((1, 1), 9), ((32, 224), 16), ((64, 96), 12), ((64, 128), 8),
             ((512, 512), 256), ((1024, 256), 256), ((4096, 2048), 8192),
@@ -71,9 +71,9 @@ class ImageBudgetTests(unittest.TestCase):
                 self.assertEqual(mimo_image_tokens(*reversed(dims)), expected)
                 self.assertEqual(mimo.image_token_estimator(*dims), expected + (expected + 9) // 10)
                 self.assertEqual(deepseek.image_token_estimator(*dims), 1024)
-        self.assertEqual(compatible.image_token_estimator(512, 512), 2048)
-        self.assertEqual(compatible.image_token_estimator(1024, 1024), 2048)
-        self.assertEqual(compatible.image_token_estimator(1025, 1024), 2112)
+        self.assertEqual(custom.image_token_estimator(512, 512), 2048)
+        self.assertEqual(custom.image_token_estimator(1024, 1024), 2048)
+        self.assertEqual(custom.image_token_estimator(1025, 1024), 2112)
 
 
 class ImageStoreTests(unittest.IsolatedAsyncioTestCase):
@@ -366,9 +366,9 @@ class ImageOperationsTests(unittest.IsolatedAsyncioTestCase):
             return reply("Done")
 
         original = next(model for model in MODELS if model.id == "deepseek-flash")
-        compatible = replace(original, id="custom-vision")
+        custom = replace(original, id="custom-vision")
         disabled = replace(original, id="custom-text", supports_image=False)
-        ops = self.runtime(handler, catalog=(*MODELS, compatible, disabled))
+        ops = self.runtime(handler, catalog=(*MODELS, custom, disabled))
         first = await ops.send("Review", attachments=[self.red], stream=False, session_id=ops.initial_session_id)
         self.assertEqual(first.status, TurnStatus.COMPLETED, first.error)
         for model_id, reason in (("deepseek-v4-pro", "图片能力未确认"), ("custom-text", "明确不支持图片")):

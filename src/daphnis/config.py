@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .compaction_settings import CompactionSettings
-from .models import MODELS, ModelInfo
+from .models import MODELS, PROVIDERS, ModelInfo
 from .models.models import validate_catalog
 from .models.tokenizer import verified_tokenizer
 
@@ -75,9 +75,7 @@ def load_context_options(
         fields = _table(options, label, allowed={"context_window", "output_limit", "compaction"})
         model = models.get(key)
         if model is None:
-            if provider != "compatible":
-                raise ValueError(f"{label} 对应的模型不在模型目录中。")
-            model = ModelInfo(id=model_id, provider=provider)
+            raise ValueError(f"{label} 对应的模型不在模型目录中。")
         if "context_window" in fields:
             window = fields["context_window"]
             if type(window) is not int or window <= 0:
@@ -111,14 +109,10 @@ def environment_connections() -> tuple[str, str, dict[str, dict[str, Any]]]:
     """Read the current environment; provider profiles never share keys."""
     provider = os.getenv("LLM_PROVIDER", "")
     model_id = os.getenv("LLM_MODEL", "")
+    if provider and provider not in PROVIDERS:
+        raise ValueError(f"LLM_PROVIDER 须为 {' 或 '.join(PROVIDERS)}。")
     connections = {}
-    base_url = os.getenv("LLM_BASE_URL")
-    if provider and base_url:
-        connections[provider] = {
-            "base_url": base_url,
-            "api_key": os.getenv("LLM_API_KEY") or None,
-        }
-    for name in ("deepseek", "mimo", "compatible"):
+    for name in PROVIDERS:
         prefix = name.upper()
         address = os.getenv(f"{prefix}_BASE_URL")
         if address:

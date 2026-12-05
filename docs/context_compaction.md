@@ -35,11 +35,11 @@ output_limit = 8192
 threshold_mode = "tokens"
 threshold_value = 131072
 
-[models."compatible:proxy-model-id"]
-context_window = 64000
+[models."deepseek:deepseek-flash"]
+context_window = 262144
 ```
 
-阈值针对输入与输出预留之和，最多为已知窗口的 95%。模型覆盖继承全局设置，切换阈值模式时要同时设置 `threshold_value`。示例中的 MiMo 输入达到 122,880 Token 时触发。若阈值不高于输出预留，Agent 只按安全上限检查。`auto_enabled = false` 关闭自动生成摘要，安全修剪和手动压缩仍可用。`output_limit` 随主请求发送，摘要使用独立的输出上限和窗口预算。
+阈值针对输入与输出预留之和，最多为已知窗口的 95%。覆盖项使用模型目录中已登记的 `provider:model_id`，并继承全局设置。切换阈值模式时要同时设置 `threshold_value`。示例中的 MiMo 输入达到 122,880 Token 时触发。若阈值不高于输出预留，Agent 只按安全上限检查。`auto_enabled = false` 关闭自动生成摘要，安全修剪和手动压缩仍可用。`output_limit` 随主请求发送，摘要使用独立的输出上限和窗口预算。
 
 ## 自动压缩与手动压缩
 

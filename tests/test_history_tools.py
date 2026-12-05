@@ -14,7 +14,7 @@ from daphnis.tools import create_tools
 class HistoryToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_operation_index_pages_results_and_never_returns_parameters(self):
         with tempfile.TemporaryDirectory() as directory:
-            state = Session(directory, "compatible", "test")
+            state = Session(directory, "deepseek", "test")
             secret = "call-synthetic-private"
             state.messages.add_user("Check the project")
             calls = [
@@ -49,7 +49,7 @@ class HistoryToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_bound_visible_history_is_readable_after_reload(self):
         with tempfile.TemporaryDirectory() as directory:
-            state = Session(directory, "compatible", "test")
+            state = Session(directory, "deepseek", "test")
             store = History(Path(directory) / "history")
             secret = "synthetic-connection-value"
             state.messages.add_system("internal instructions")
@@ -87,7 +87,7 @@ class HistoryToolTests(unittest.IsolatedAsyncioTestCase):
             for index in (0, 4, 6):
                 hidden = await tools.execute(call("history_read", message_id=index))
                 self.assertEqual(hidden.value["error"]["code"], "history_unavailable")
-            other = Session(directory, "compatible", "test")
+            other = Session(directory, "deepseek", "test")
             isolated = executor.bind(session=other, events=EventBus(), turn_id="other")
             self.assertEqual((await isolated.execute(call("retrieval", query="Historic"))).value["matches"], [])
             self.assertEqual(restored.messages.snapshot(), original)

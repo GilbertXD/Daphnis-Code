@@ -4,15 +4,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from . import compatible, deepseek, mimo
+from . import deepseek, mimo
 from .compatibility import Compatibility
 from .documents import DocumentAdapter
 
 _ADAPTERS = {
     "deepseek": deepseek.COMPATIBILITY,
     "mimo": mimo.COMPATIBILITY,
-    "compatible": compatible.COMPATIBILITY,
 }
+PROVIDERS = tuple(_ADAPTERS)
 _DOCUMENT_ADAPTERS = {"deepseek": deepseek.document_adapter}
 
 

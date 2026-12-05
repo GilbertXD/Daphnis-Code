@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import httpx
 
-from daphnis import History, Operations, TurnStatus
+from daphnis import History, Operations, Session, TurnStatus
 from daphnis.agent import TITLE_PROMPT
 from daphnis.app import Application
 from daphnis.attachments import TextAttachmentInput
@@ -1014,9 +1014,9 @@ asyncio.run(main())
             finally:
                 await restarted.close()
 
-    async def test_generic_thinking_uses_explicit_connection_compatibility(self):
+    async def test_thinking_uses_explicit_connection_compatibility(self):
         model = ModelInfo(
-            id="local", provider="compatible", context_window=80_000, thinking_modes=("high",),
+            id="local", provider="deepseek", context_window=80_000, thinking_modes=("high",),
             default_output_tokens=20_000, thinking_output_tokens=(("high", 30_000),),
         )
         override = Compatibility(
@@ -1033,6 +1033,7 @@ asyncio.run(main())
 
         with tempfile.TemporaryDirectory() as temporary:
             for compatibility in (None, override):
+                requests.clear()
                 app = Application(
                     workspace=temporary,
                     provider=model.provider,
@@ -1054,15 +1055,35 @@ asyncio.run(main())
                     budget = ops.context_budget(ops.initial_session_id)
                 finally:
                     await ops.close()
+                self.assertEqual(result.status, TurnStatus.COMPLETED, result.error)
                 if compatibility is None:
-                    self.assertEqual(result.status, TurnStatus.FAILED)
-                    self.assertIn("explicit Compatibility mapping", result.error)
-                    self.assertEqual(requests, [])
+                    self.assertEqual(budget.output_reserve, 30_000)
+                    self.assertEqual(requests[0]["reasoning_effort"], "high")
                 else:
-                    self.assertEqual(result.status, TurnStatus.COMPLETED, result.error)
                     self.assertEqual(budget.output_reserve, 10_000)
                     self.assertEqual(requests[0]["vendor_thinking"], {"level": 3})
                     self.assertNotIn("thinking_mode", requests[0])
+
+    async def test_removed_provider_cannot_be_restored_or_selected(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        history = History(root / "sessions")
+        old_session = Session(root, "compatible", "local")
+        old_session.messages.add_user("Saved history")
+        history.save(old_session)
+        app = Application(
+            workspace=root, provider="deepseek", model_id="deepseek-flash", history=history,
+            connections={"deepseek": {"base_url": "https://model.test"}},
+        )
+        self.addAsyncCleanup(app.close)
+        ops = Operations(app)
+        session_id = ops.initial_session_id
+
+        self.assertEqual(set(ops.list_models(session_id)), {"deepseek", "mimo"})
+        with self.assertRaisesRegex(ValueError, "Unknown provider: 'compatible'"):
+            await ops.set_model("compatible", "local", session_id=session_id)
+        with self.assertRaisesRegex(ValueError, "Unknown provider: 'compatible'"):
+            ops.restore_session(old_session.id)
+        self.assertEqual(history.load(old_session.id).messages.snapshot(), old_session.messages.snapshot())
 
     async def test_noninteractive_denial_and_close_during_approval_are_safe(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1175,33 +1196,29 @@ asyncio.run(main())
 
 
 class ConfigTests(unittest.TestCase):
-    def test_environment_precedence_and_provider_key_isolation(self):
+    def test_environment_uses_provider_specific_connections(self):
         with patch.dict(
             os.environ,
             {
-                "LLM_PROVIDER": "deepseek",
-                "LLM_MODEL": "a",
-                "LLM_BASE_URL": "https://default.test",
-                "LLM_API_KEY": "default-test-key",
+                "LLM_PROVIDER": "mimo",
+                "LLM_MODEL": "mimo-v2.6-flash",
                 "MIMO_BASE_URL": "https://mimo.test",
+                "MIMO_API_KEY": "mimo-test-key",
+                "DEEPSEEK_BASE_URL": "https://deepseek.test",
             },
             clear=True,
         ):
             provider, model, connections = environment_connections()
-            self.assertEqual((provider, model), ("deepseek", "a"))
+            self.assertEqual((provider, model), ("mimo", "mimo-v2.6-flash"))
             self.assertEqual(
                 connections,
                 {
-                    "deepseek": {
-                        "base_url": "https://default.test",
-                        "api_key": "default-test-key",
-                    },
-                    "mimo": {"base_url": "https://mimo.test", "api_key": None},
+                    "deepseek": {"base_url": "https://deepseek.test", "api_key": None},
+                    "mimo": {"base_url": "https://mimo.test", "api_key": "mimo-test-key"},
                 },
             )
-            with patch.dict(os.environ, {"DEEPSEEK_BASE_URL": "https://deepseek.test"}):
-                _, _, connections = environment_connections()
-            self.assertEqual(
-                connections["deepseek"],
-                {"base_url": "https://deepseek.test", "api_key": None},
-            )
+            with (
+                patch.dict(os.environ, {"LLM_PROVIDER": "compatible", "LLM_MODEL": "local"}),
+                self.assertRaisesRegex(ValueError, "LLM_PROVIDER"),
+            ):
+                environment_connections()

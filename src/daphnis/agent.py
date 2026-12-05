@@ -61,10 +61,11 @@ from .model_io import (
 )
 from .models import (
     MODELS,
+    PROVIDERS,
     ModelInfo,
+    get_model,
     prepare_request_options,
     require_tools,
-    resolve_model,
 )
 from .models.documents import DocumentAdapter, DocumentInputError
 from .models.models import validate_catalog
@@ -183,6 +184,8 @@ class Agent:
         recent_tokens: int | None = None,
         compaction_settings: CompactionSettings | None = None,
     ) -> None:
+        if provider not in PROVIDERS:
+            raise ValueError(f"Unknown provider: {provider!r}.")
         if max_requests is not None:
             if max_primary_requests is not None or max_total_requests is not None:
                 raise ValueError("Use max_requests or the separate primary and total limits.")
@@ -363,7 +366,7 @@ class Agent:
         )
 
     def _summary_response_format(self) -> dict[str, str] | None:
-        if self._provider in {"mimo", "deepseek"} and not self._custom_compatibility:
+        if not self._custom_compatibility:
             return {"type": "json_object"}
         return None
 
@@ -394,15 +397,12 @@ class Agent:
         return notes
 
     async def generate_title(self, *, session: Session, source: str) -> str | None:
-        model = resolve_model(session.provider, session.model_id, catalog=self._catalog)
-        can_disable_thinking = "off" in (model.thinking_modes or ()) and (
-            model.provider != "compatible" or self._custom_compatibility
-        )
+        model = get_model(session.provider, session.model_id, catalog=self._catalog)
+        can_disable_thinking = "off" in (model.thinking_modes or ())
         body = prepare_request_options(
             model=model,
             thinking_mode="off" if can_disable_thinking else None,
             output_limit=min(128, model.max_output_tokens or 128),
-            custom_compatibility=self._custom_compatibility,
         )
         fields = {
             "session_id": session.id, "turn_id": uuid4().hex,
@@ -435,16 +435,13 @@ class Agent:
         fields: dict[str, Any],
         extra_headers: dict[str, str] | None = None,
     ) -> str:
-        can_disable_thinking = "off" in (model.thinking_modes or ()) and (
-            model.provider != "compatible" or self._custom_compatibility
-        )
+        can_disable_thinking = "off" in (model.thinking_modes or ())
         response_format = self._summary_response_format()
         body = prepare_request_options(
             model=model,
             thinking_mode="off" if can_disable_thinking else None,
             output_limit=output_limit,
             extra_body={"response_format": response_format} if response_format is not None else None,
-            custom_compatibility=self._custom_compatibility,
         )
         await self.events.emit(
             "model.started", **fields, provider=model.provider, model_id=model.id,
@@ -478,7 +475,7 @@ class Agent:
         """Propose a manual checkpoint. The caller owns the session transaction."""
         if session.provider != self._provider:
             raise ValueError("Session provider does not match the ChatClient connection.")
-        model = resolve_model(session.provider, session.model_id, catalog=self._catalog)
+        model = get_model(session.provider, session.model_id, catalog=self._catalog)
         compactor = Compactor(
             model.context_window, counter=model.token_counter,
             recent_tokens=self.compaction_settings.recent_tokens,
@@ -814,7 +811,7 @@ class Agent:
                 raise ValueError(
                     "Session provider does not match the ChatClient connection."
                 )
-            model = resolve_model(provider, model_id, catalog=self._catalog)
+            model = get_model(provider, model_id, catalog=self._catalog)
             if attachment_batch and attachment_batch.images:
                 require_image_input(model)
                 if attachment_store is None or persist is None:
@@ -879,7 +876,6 @@ class Agent:
                 return prepare_request_options(
                     model=model, thinking_mode=thinking_mode, tools=definitions or None,
                     output_limit=output_limit, extra_body=extra_body,
-                    custom_compatibility=self._custom_compatibility,
                 )
             compactor = Compactor(
                 model.context_window, counter=model.token_counter,

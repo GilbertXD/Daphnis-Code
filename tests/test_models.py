@@ -14,7 +14,6 @@ from daphnis.models import (
     list_models,
     prepare_request_options,
     provider_compatibility,
-    resolve_model,
 )
 from daphnis.models.compatibility import Compatibility
 from daphnis.models.requests import require_image_input
@@ -48,15 +47,15 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
             ("mimo", "mimo-v2.6-flash"), ("mimo", "mimo-v2.6-pro"), ("deepseek", "deepseek-flash"),
         ):
             require_image_input(get_model(provider, model_id))
-        custom = ModelInfo("vision", "compatible", supports_image=True)
-        require_image_input(resolve_model("compatible", "vision", catalog=(custom,)))
+        custom = ModelInfo("vision", "deepseek", supports_image=True)
+        require_image_input(get_model("deepseek", "vision", catalog=(custom,)))
         self.assertIsNone(get_model("deepseek", "deepseek-v4-pro").supports_image)
         with self.assertRaisesRegex(CapabilityError, "图片能力未确认"):
-            require_image_input(resolve_model("compatible", "unregistered"))
+            require_image_input(get_model("deepseek", "deepseek-v4-pro"))
         with self.assertRaisesRegex(CapabilityError, "明确不支持图片"):
-            require_image_input(ModelInfo("text", "compatible", supports_image=False))
+            require_image_input(ModelInfo("text", "deepseek", supports_image=False))
         with self.assertRaisesRegex(ValueError, "supports_image"):
-            ModelInfo("invalid", "compatible", supports_image=1)
+            ModelInfo("invalid", "deepseek", supports_image=1)
 
     def test_catalog_output_reserves(self):
         for model in list_models("deepseek"):
@@ -70,20 +69,19 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
             for mode in (None, "off", "on"):
                 with self.subTest(model=model.id, mode=mode):
                     self.assertEqual(model.output_reserve_for(mode), 131_072)
-        self.assertIsNone(resolve_model("compatible", "unregistered").output_reserve_for(None))
 
     def test_model_budget_field_validation(self):
         with self.assertRaisesRegex(TypeError, "image_token_estimator"):
-            ModelInfo("invalid", "compatible", image_token_estimator=1024)
+            ModelInfo("invalid", "deepseek", image_token_estimator=1024)
         with self.assertRaisesRegex(TypeError, "thinking_output_tokens"):
-            ModelInfo("invalid", "compatible", thinking_output_tokens={"high": 1})
+            ModelInfo("invalid", "deepseek", thinking_output_tokens={"high": 1})
         for entries in (
             (("high",),), (("unknown", 1),), (("high", 1), ("high", 2)),
             (("high", True),), (("high", 0),), (("high", 101),),
         ):
             with self.subTest(entries=entries), self.assertRaisesRegex(ValueError, "thinking_output_tokens"):
                 ModelInfo(
-                    "invalid", "compatible", thinking_modes=("high",), max_output_tokens=100,
+                    "invalid", "deepseek", thinking_modes=("high",), max_output_tokens=100,
                     thinking_output_tokens=entries,
                 )
 
@@ -117,7 +115,6 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
                 "max_completion_tokens",
                 {"thinking": {"type": "disabled"}},
             ),
-            ("compatible", "my-local-model", None, "max_tokens", {}),
         )
         requests = []
 
@@ -127,7 +124,7 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
 
         for provider, model_id, mode, output_field, thinking_fields in cases:
             with self.subTest(provider=provider, mode=mode):
-                model = resolve_model(provider, model_id)
+                model = get_model(provider, model_id)
                 expected_messages = IMAGE_MESSAGES if model.supports_image else MESSAGES
                 messages = deepcopy(expected_messages)
                 extra_body = {"vendor_option": {"keep": True}}
@@ -179,13 +176,14 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
             ),
             ModelInfo(
                 id="shared",
-                provider="compatible",
+                provider="mimo",
                 supports_tools=False,
                 thinking_modes=(),
             ),
             ModelInfo(
                 id="plain", provider="deepseek", supports_tools=False, thinking_modes=()
             ),
+            ModelInfo(id="unknown", provider="deepseek"),
         )
         supported = get_model("deepseek", "shared", catalog=catalog)
         self.assertEqual(
@@ -193,11 +191,11 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
             {"tools": TOOLS, "thinking_mode": "high"},
         )
         self.assertFalse(
-            get_model("compatible", "shared", catalog=catalog).supports_tools
+            get_model("mimo", "shared", catalog=catalog).supports_tools
         )
 
-        plain = resolve_model("deepseek", "plain", catalog=catalog)
-        unknown = resolve_model("compatible", "unregistered", catalog=catalog)
+        plain = get_model("deepseek", "plain", catalog=catalog)
+        unknown = get_model("deepseek", "unknown", catalog=catalog)
         self.assertIsNone(unknown.supports_tools)
         self.assertIsNone(unknown.thinking_modes)
         for model, error in ((plain, "unsupported"), (unknown, "unknown")):
@@ -217,16 +215,13 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
                     {"tool_choice": "none"},
                 )
 
-    async def test_explicit_generic_capabilities_and_compatibility(self):
+    async def test_explicit_request_mapping_override(self):
         model = ModelInfo(
             id="custom",
-            provider="compatible",
+            provider="deepseek",
             supports_tools=True,
             thinking_modes=("off", "high"),
         )
-        with self.assertRaisesRegex(ValueError, "explicit Compatibility mapping"):
-            prepare_request_options(model=model, thinking_mode="high")
-
         def handler(request):
             body = json.loads(request.content)
             self.assertEqual(body["reasoning_effort"], "high")
@@ -268,7 +263,7 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
         async with ChatClient(
             base_url="https://custom.test/v1",
             transport=httpx.MockTransport(handler),
-            compatibility=provider_compatibility("compatible", override=override),
+            compatibility=provider_compatibility(model.provider, override=override),
         ) as client:
             await client.create(
                 model=model.id,
@@ -278,7 +273,6 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
                     thinking_mode="high",
                     tools=TOOLS,
                     output_limit=128,
-                    custom_compatibility=True,
                 ),
             )
         self.assertEqual(messages, [{**IMAGE_MESSAGES[0], "name": "viewer"}])
@@ -377,14 +371,14 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_model_and_duplicate_key_are_rejected(self):
         with self.assertRaises(KeyError):
-            resolve_model("deepseek", "not-registered")
+            get_model("deepseek", "not-registered")
         with self.assertRaisesRegex(ValueError, "Unknown provider"):
-            provider_compatibility("unknown")
-        duplicate = ModelInfo(id="duplicate", provider="compatible")
+            provider_compatibility("compatible")
+        duplicate = ModelInfo(id="duplicate", provider="deepseek")
         async with ChatClient(base_url="https://test.test") as client:
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 Agent(
-                    client=client, provider="compatible", catalog=(duplicate, duplicate)
+                    client=client, provider="deepseek", catalog=(duplicate, duplicate)
                 )
 
 

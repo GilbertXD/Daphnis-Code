@@ -164,7 +164,7 @@ async def read_resource(ctx, params):
 
 
 async def main():
-    if any(name in os.environ for name in ("LLM_API_KEY", "MIMO_API_KEY")):
+    if any(name in os.environ for name in ("DEEPSEEK_API_KEY", "MIMO_API_KEY")):
         raise RuntimeError("Parent API keys reached the MCP process.")
     (root / "pid").write_text(str(os.getpid()))
     if (root / "stderr-diagnostics").exists():
