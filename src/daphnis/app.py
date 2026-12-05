@@ -46,6 +46,7 @@ from .mcp_store import MCPServerConfig, MCPStore
 from .memory import MemoryStore
 from .models import (
     MODELS,
+    PROVIDERS,
     CapabilityError,
     ModelInfo,
     get_model,
@@ -54,7 +55,7 @@ from .models import (
 )
 from .models.documents import DocumentAdapter
 from .models.models import validate_catalog
-from .models.providers import provider_documents
+from .models.providers import provider_documents, provider_web_search
 from .models.requests import require_document_input, require_image_input
 from .prompt_groups import PromptInput
 from .redaction import Redactor
@@ -71,7 +72,11 @@ from .tools import (
 )
 from .tools.approval import ToolError
 from .tools.questions import Answers, QuestionRequest
+from .tools.web_fetch import WebFetch
+from .tools.web_search import GenericSearch
+from .tools.web_tools import WebTools
 from .turn_state import RecoveryAction
+from .web_access import WebMode, WebPlan, choose_web
 
 logger = logging.getLogger(__name__)
 _TITLE_TIMEOUT = 5
@@ -151,6 +156,12 @@ class Application:
             if isinstance(headers := options.get("auth_headers"), Mapping):
                 secrets.extend(value for value in headers.values() if isinstance(value, str))
         self._history_redactor = Redactor(secrets)
+        self._generic_search = GenericSearch()
+        self._web_fetch = WebFetch()
+        self._provider_search = {
+            name: backend for name, connection in self._connections.items()
+            if name in PROVIDERS and (backend := provider_web_search(name, connection)) is not None
+        }
         self._clients: dict[str, ChatClient] = {}
         self._document_adapters: dict[str, DocumentAdapter | None] = {}
         self._closed = False
@@ -201,7 +212,7 @@ class Application:
         self.initial_session_id = session.id
         for name in ("context.budget", "compaction.started", "compaction.finished"):
             self.events.on(name, self._observe_context)
-        for name in ("turn.started", "model.started", "model.usage"):
+        for name in ("turn.started", "model.started", "model.usage", "model.finished", "tool.finished", "web.activity"):
             self.events.on(name, self._observe_usage)
         self._client(provider)
 
@@ -270,6 +281,8 @@ class Application:
     def _client(self, provider: str) -> ChatClient:
         if provider not in self._clients:
             options = {"timeout": 60.0, **self._connection(provider)}
+            options.pop("web_native", None)
+            options.pop("web_provider", None)
             options["compatibility"] = provider_compatibility(
                 provider, override=options.get("compatibility")
             )
@@ -381,6 +394,40 @@ class Application:
             and (not effective or name in available)
         )
         return tuple(dict.fromkeys((*explicit, *selected)))
+
+    def _web_plan(self, runtime: SessionRuntime) -> WebPlan:
+        session = runtime.session
+        if not session.web_enabled:
+            return WebPlan()
+        model = self._session_model(session)
+        connection = self._connection(session.provider)
+        compatibility = provider_compatibility(session.provider, override=connection.get("compatibility"))
+        web = getattr(compatibility, "web", None)
+        native_available = bool(web and web.available(connection))
+        if native_available and web.mixed_requires_thinking and session.thinking == "off":
+            workspace = session.workspace
+            has_functions = bool(
+                self._selected_tools(runtime, effective=True)
+                or self._skills.snapshot(workspace).enabled
+                or self._can_activate_mcp(self._discoverable_mcp(workspace))
+                or (model.supports_tools is True and not model.web.native_fetch)
+            )
+            native_available = not has_functions
+        return choose_web(
+            session.web_enabled, model.web, supports_tools=model.supports_tools is True,
+            native_available=native_available, provider_available=session.provider in self._provider_search,
+            allow_paid=session.web_paid_provider == session.provider,
+        )
+
+    def _discoverable_mcp(self, workspace: Path) -> tuple[MCPServerConfig, ...]:
+        return tuple(config for config in self._workspace_mcp(workspace)
+                     if config.enabled and config.key not in self._mcp_suspended)
+
+    def _can_activate_mcp(self, configs: tuple[MCPServerConfig, ...]) -> bool:
+        return any(
+            config.state == "on_demand" or (server := self._mcp.get(config.key)) is None or not server.available
+            for config in configs
+        )
 
     def _workspace_mcp(self, workspace: Path) -> tuple[MCPServerConfig, ...]:
         return tuple(config for config in self._mcp_configs.values() if config.applies_to(workspace))
@@ -824,10 +871,10 @@ class Application:
             prompt = attachment_only_prompt(batch.files)
         thinking = session.thinking
         skills = None if recovery_action is RecoveryAction.TERMINATE else self._skills.snapshot(Path(session.workspace))
-        discoverable = tuple(config for config in self._workspace_mcp(session.workspace)
-                             if config.enabled and config.key not in self._mcp_suspended)
-        if model.supports_tools is not True:
-            discoverable = ()
+        discoverable = self._discoverable_mcp(session.workspace) if model.supports_tools is True else ()
+        web_plan = self._web_plan(runtime)
+        search = self._provider_search[session.provider] if web_plan.mode is WebMode.PROVIDER else self._generic_search
+        web_tools = WebTools(web_plan, search, self._web_fetch, session.provider)
         tool_snapshot = None
         tool_key = None
 
@@ -836,14 +883,11 @@ class Application:
             names = list(self._selected_tools(runtime, effective=True))
             if skills and skills.enabled and model.supports_tools is True:
                 names.append("read_skill")
-            if any(
-                config.state == "on_demand" or (server := self._mcp.get(config.key)) is None or not server.available
-                for config in discoverable
-            ):
+            if self._can_activate_mcp(discoverable):
                 names.append("activate_mcp")
             key = (self._tools, tuple(names))
             if key != tool_key:
-                tool_snapshot = self._tools.select(names, mode=runtime.approval_mode)
+                tool_snapshot = self._tools.select(names, mode=runtime.approval_mode, web=web_tools)
                 tool_key = key
             return tool_snapshot
         recovery = session.recovery if recovery_action is not None else None
@@ -866,12 +910,18 @@ class Application:
                   "Use available native tools directly. Never retry a blocked activation or automatically replay "
                   "a tool that may have had side effects before disconnecting."
             )
+        if web_plan.local_search:
+            system_prompt += (
+                "\n\n联网检索使用 web_search，阅读公开网页使用 web_fetch。"
+                "workspace_search 只检索本地文件。引用已获得的联网来源时，按照实际工具结果说明。"
+            )
         agent = Agent(
             client=self._client(provider),
             provider=provider,
             catalog=self._catalog,
             custom_compatibility=custom_compatibility,
             tool_catalog=turn_tools,
+            native_web=web_plan.native,
             events=self.events,
             context=Context(system_prompt=system_prompt, skills=skills, skill_result_start=skill_result_start),
             compaction_settings=self._model_compaction_settings.get(

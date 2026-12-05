@@ -1,3 +1,4 @@
+import type { WebActivity, WebSource } from './protocol'
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import Markdown from 'react-markdown'
@@ -129,13 +130,35 @@ function messageText(message: Message) {
   return message.refusal ?? ''
 }
 
-function AssistantMessage({ text, thinking }: { text: string; thinking?: string | null }) {
-  if (!text && !thinking) return null
+function AssistantMessage({ text, thinking, sources = [], activity = [] }: {
+  text: string; thinking?: string | null; sources?: WebSource[]; activity?: WebActivity[]
+}) {
+  const links = new Map<string, string>()
+  for (const source of [...sources, ...activity.flatMap((item) => item.sources ?? [])]) {
+    try {
+      const url = new URL(source.url)
+      if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password)
+        links.set(url.href, source.title || url.href)
+    } catch { continue }
+  }
+  if (!text && !thinking && !links.size && !activity.length) return null
   return <article className="assistant-message">
     {thinking && <details className="thinking"><summary>Thinking</summary>
       <div className="reasoning">{thinking}</div>
     </details>}
     {text && <RichText text={text} />}
+    {!!activity.length && <details className="thinking"><summary>联网活动</summary>
+      <ul>{activity.map((item, index) => <li key={item.id ?? index}>
+        {item.action === 'search' ? '搜索' : '阅读'} · {item.queries?.join('、') || item.url || ' '}
+        · {item.status === 'completed' ? '完成' : item.status === 'failed' ? '失败' : '进行中'}
+        {item.error && <small className="muted"> · {item.error}</small>}
+      </li>)}</ul>
+    </details>}
+    {!!links.size && <details className="thinking"><summary>来源</summary>
+      <ul>{[...links].map(([url, title]) => <li key={url}>
+        <a href={url} target="_blank" rel="noreferrer">{title}</a>
+      </li>)}</ul>
+    </details>}
   </article>
 }
 
@@ -251,7 +274,8 @@ function committedRows({
     if (message.role === 'assistant') {
       request += 1
       calls = message.tool_calls
-      return <AssistantMessage key={index} text={messageText(message)} thinking={message.reasoning_content} />
+      return <AssistantMessage key={index} text={messageText(message)} thinking={message.reasoning_content}
+        sources={message.web_sources} activity={message.web_activity} />
     }
     if (message.role !== 'tool') return null
     const call = calls?.find(({ id }) => id === message.tool_call_id)
@@ -308,9 +332,11 @@ export function Transcript({ view, tools, retry, loadImage, loadDocument }: {
   const finished = run?.turn_id
     ? events.filter((event) => event.turn_id === run.turn_id && event.name === 'model.finished' && event.data.purpose !== 'compaction')
     : []
+  const webEvents = events.filter((event) => event.turn_id === run?.turn_id && event.name === 'web.activity')
   const requests = [...new Set([
     ...Object.keys(live).map(Number), ...activeTools.map((tool) => tool.number),
     ...finished.map((event) => event.data.request_number ?? 0),
+    ...webEvents.map((event) => event.data.request_number ?? 0),
   ])].sort((a, b) => a - b)
   const outcome = events.findLast((event) => event.name === 'web.send_finished')
   return <div className="transcript" ref={scroll} onScroll={(event) => {
@@ -329,9 +355,15 @@ export function Transcript({ view, tools, retry, loadImage, loadDocument }: {
           attachments={run.attachments?.map((name, index) => ({ id: String(index), name }))} />}
         {requests.map((number) => {
           const message = finished.find((event) => event.data.request_number === number)?.data.response?.choices?.[0]?.message
+          const activity = new Map<string | number, WebActivity>()
+          for (const event of webEvents.filter((item) => item.data.request_number === number)) {
+            const item = event.data.activity
+            if (item) activity.set(item.id ?? event.id, item)
+          }
           return <div key={number}>
             <AssistantMessage text={message ? messageText(message) : live[number]?.content ?? ''}
-              thinking={message?.reasoning_content ?? live[number]?.reasoning} />
+              thinking={message?.reasoning_content ?? live[number]?.reasoning}
+              sources={message?.web_sources} activity={message?.web_activity ?? [...activity.values()]} />
             {activeTools.filter((tool) => tool.number === number).map((tool) =>
               transcriptTool(tool, shownSkills))}
           </div>

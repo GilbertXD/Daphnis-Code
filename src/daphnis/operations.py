@@ -31,6 +31,7 @@ from .project import Project
 from .prompt_groups import PromptGroup, PromptInput
 from .session import Session
 from .skills import SkillInfo, SkillScope, SkillState
+from .tool_state import canonical_tool_name
 from .tools import ApprovalDecision, ApprovalMode
 from .turn_state import RecoveryAction, RecoveryKind, RecoveryState
 
@@ -114,6 +115,32 @@ class Operations:
 
     def approval_mode(self, session_id: str) -> ApprovalMode:
         return self._runtime(session_id).approval_mode
+
+    def web_settings(self, session_id: str) -> dict[str, Any]:
+        runtime = self._runtime(session_id)
+        session = runtime.session
+        plan = self._app._web_plan(runtime)
+        capability = self.model(session_id).web
+        return {
+            "enabled": session.web_enabled,
+            "mode": plan.mode.value,
+            "native_fetch": plan.native.fetch,
+            "local_fetch": plan.local_fetch,
+            "paid": session.web_paid_provider == session.provider,
+            "has_paid_option": capability.native_paid or capability.provider_paid,
+        }
+
+    async def set_web(self, enabled: bool, paid: bool, *, session_id: str) -> None:
+        app = self._app
+        runtime = self._runtime(session_id)
+        app._ensure_idle(runtime)
+        if not isinstance(enabled, bool) or not isinstance(paid, bool):
+            raise TypeError("联网开关和付费授权须为布尔值。")
+        session = runtime.session
+        await app._update_session(runtime, replace(
+            session, web_enabled=enabled,
+            web_paid_provider=session.provider if paid else None,
+        ))
 
     def set_approval_mode(self, mode: ApprovalMode | str, *, session_id: str) -> None:
         app = self._app
@@ -229,7 +256,7 @@ class Operations:
         app._ensure_idle(runtime)
         if isinstance(names, (str, bytes)):
             raise TypeError("names must be a sequence of tool names.")
-        selected = tuple(names)
+        selected = tuple(canonical_tool_name(name) for name in names)
         available = set(self.available_tools(session_id))
         if keep_unavailable:
             selected += tuple(

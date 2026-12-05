@@ -1,8 +1,10 @@
 # 工具、审批与 MCP
 
-内置工具包括 `read_file`、`list_directory`、`search`、`glob`、`grep`、`write_file`、`replace_text`、`apply_patch` 和 `run_command`。启用工具后，只有能力明确支持工具调用的模型可以使用它们，实际执行仍受审批规则约束。
+内置工具包括 `read_file`、`list_directory`、`workspace_search`、`glob`、`grep`、`write_file`、`replace_text`、`apply_patch` 和 `run_command`。启用工具后，只有能力明确支持工具调用的模型可以使用它们，实际执行仍受审批规则约束。
 
-工作区的 `search` 跳过 Daphnis 会话存储目录。对话记录可通过受限的[历史回查工具](context_compaction.md#历史回查)访问。
+`workspace_search` 按文件名或字面文本检索本地工作区，并跳过 Daphnis 会话存储目录。旧会话中的本地 `search` 调用在恢复时使用新名称。会话记录可通过受限的历史回查工具访问。[历史回查](context_compaction.md#历史回查)
+
+打开「Options → 联网 → 联网搜索」后，Daphnis 按模型和连接自动选择互联网搜索方式。[联网搜索与网页阅读](web-access.md)
 
 ## 读取与检索源码
 

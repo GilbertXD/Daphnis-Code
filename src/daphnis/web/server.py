@@ -56,6 +56,7 @@ _FIELDS = {
     "delete": {"id": str},
     "model": {"provider": str, "model_id": str},
     "thinking": {"mode": (str, type(None))},
+    "web_settings": {"enabled": bool, "paid": bool},
     "system": {"prompt": (str, type(None))},
     "tools": {"names": list},
     "skill_import": {"source": str, "scope": str},
@@ -92,7 +93,7 @@ _RUN_ACTIONS = {"send", "retry", "continue", "terminate", "compact"}
 _PROMPT_ACTIONS = {"mcp_list_prompts", "mcp_get_prompt"}
 _SESSION_SWITCHES = {"new", "project_open", "restore"}
 _SESSION_EDITS = {"rename", "move", "delete"}
-_SESSION_SETTINGS = {"model", "thinking", "system", "tools", "set_approval_mode", "confirm_full"}
+_SESSION_SETTINGS = {"model", "thinking", "system", "tools", "set_approval_mode", "confirm_full", "web_settings"}
 _SHARED_EDITS = {
     "project_create", "project_remove", "mcp_save", "mcp_set_state", "mcp_restart", "mcp_delete", "mcp_add_registry",
     "skill_import", "skill_set_state", "skill_remove", "memory_save", "memory_remove",
@@ -401,6 +402,8 @@ async def _execute(bridge, action, session, args, discovery):
             return await ops.set_model(args["provider"], args["model_id"], session_id=session), None
         case "thinking":
             await ops.set_thinking(args["mode"], session_id=session)
+        case "web_settings":
+            await ops.set_web(args["enabled"], args["paid"], session_id=session)
         case "system":
             if args["prompt"] is None:
                 await ops.reset_system_prompt(session)

@@ -1,6 +1,7 @@
 """MiMo Chat Completions request mappings."""
 
 from .compatibility import Compatibility
+from .web_compatibility import WebCompatibility
 
 COMPATIBILITY = Compatibility(
     field_mappings={
@@ -14,4 +15,11 @@ COMPATIBILITY = Compatibility(
         },
     },
     content_part_mappings={"image_url": {"type": "image_url"}},
+    web=WebCompatibility(
+        host="api.xiaomimimo.com",
+        search_tool={"type": "web_search", "max_keyword": 3},
+        native_fee=None,
+        requires_activation=True,
+        usage_fields=("web_search_usage", "tool_usage", None, "page_usage"),
+    ),
 )

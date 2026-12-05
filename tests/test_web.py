@@ -601,6 +601,18 @@ class WebTests(unittest.TestCase):
                              for body in self.requests), 1)
         self.assertIn("history summary", self.requests[-1]["messages"][1]["content"])
 
+    def test_web_settings_are_session_scoped(self):
+        initial = self.snapshot()
+        sid = initial["session_id"]
+        self.assertEqual(initial["state"]["web"]["mode"], "disabled")
+        self.command("web_settings", sid, enabled=True, paid=False)
+        configured = self.snapshot(sid)["state"]["web"]
+        self.assertEqual((configured["enabled"], configured["mode"], configured["paid"]),
+                         (True, "generic", False))
+        other = self.command("new", sid)["session_id"]
+        self.assertEqual(self.snapshot(other)["state"]["web"]["mode"], "disabled")
+        self.assertEqual(self.snapshot(sid)["state"]["web"]["mode"], "generic")
+
     def test_access_session_and_configuration(self):
         with (
             self.assertRaises(WebSocketDisconnect),

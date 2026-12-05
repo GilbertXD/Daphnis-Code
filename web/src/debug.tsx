@@ -20,6 +20,7 @@ const names: Record<string, string> = {
   'model.request': '捕获模型请求',
   'model.delta': '收到流式分片（合并展示）',
   'model.usage': '模型报告 Token 用量',
+  'web.activity': '厂商联网活动',
   'model.finished': '收到完整模型响应',
   'model.response_error': '模型 HTTP 响应出错',
   'tool.started': '开始调用工具',
@@ -54,6 +55,12 @@ function Tokens({ title, usage }: { title: string; usage: Usage | null }) {
       {rate !== null && (cacheRequests < usage.requests || usage.unrecorded) && <small className="muted">（仅基于已报告缓存信息的请求）</small>}
     </dd></div>
     <div><dt>缓存统计覆盖</dt><dd>{cacheRequests} / {usage.requests} 次请求</dd></div>
+    {usage.web_reported && <>
+      <div><dt>联网搜索 / 网页读取</dt><dd>{usage.web_searches} / {usage.web_fetches}</dd></div>
+      {!!usage.web_pages && <div><dt>厂商返回页面</dt><dd>{usage.web_pages}</dd></div>}
+      {usage.web_usage_unknown && <div><dt>联网用量</dt><dd>部分次数未知</dd></div>}
+      <div><dt>额外联网费用</dt><dd>{usage.web_fee_unknown ? '未知' : '无额外费用'}</dd></div>
+    </>}
     {usage.unrecorded && <div><dt>历史用量</dt><dd>记录不完整</dd></div>}
   </dl> : <p className="muted">暂无</p>}</div>
 }

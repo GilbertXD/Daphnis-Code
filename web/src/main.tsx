@@ -1,3 +1,4 @@
+import type { WebSettings } from './protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -322,8 +323,29 @@ function SystemPromptPanel({ initial, close, apply, disabled, notice }: {
 }
 
 const optionsTabs = [
-  ['tools', '工具'], ['skills', 'Skills'], ['memory', '记忆'], ['mcp', 'MCP'], ['system', '系统提示词'],
+  ['tools', '工具'], ['web', '联网'], ['skills', 'Skills'], ['memory', '记忆'], ['mcp', 'MCP'], ['system', '系统提示词'],
 ] as const
+
+function WebPanel({ settings, provider, disabled, notice, apply }: {
+  settings: WebSettings; provider: string; disabled: boolean; notice: string
+  apply: (enabled: boolean, paid: boolean) => Promise<boolean>
+}) {
+  const labels = { native: '厂商原生', provider: '厂商搜索 API', generic: '通用搜索', disabled: '关闭' }
+  return <div className="mcp-panel">
+    <label><input type="checkbox" role="switch" checked={settings.enabled} disabled={disabled}
+      onChange={(event) => void apply(event.currentTarget.checked, settings.paid)} /> 联网搜索</label>
+    <p className="muted">当前会话 · {labels[settings.mode]}
+      {settings.native_fetch && ' · 原生网页阅读'}
+      {settings.local_fetch && ' · 本地网页阅读'}
+    </p>
+    {settings.has_paid_option && <label>
+      <input type="checkbox" checked={settings.paid} disabled={disabled}
+        onChange={(event) => void apply(settings.enabled, event.currentTarget.checked)} />
+      允许 {provider} 联网服务在本会话产生额外费用
+    </label>}
+    {notice && <p role="status">{notice}</p>}
+  </div>
+}
 
 function OptionsDialog({ panels, close, clearNotice }: {
   panels: Record<(typeof optionsTabs)[number][0], ReactNode>
@@ -770,6 +792,8 @@ function Workspace({ view, connected, command, loadImage, loadDocument }: {
         tools: <ToolsPanel view={view} close={() => setModal((current) => current === modal ? null : current)}
           disabled={disabled || state.model.supports_tools !== true} notice={notice}
           apply={(names) => perform('tools', { names })} />,
+        web: <WebPanel settings={state.web} provider={state.model.provider} disabled={disabled} notice={notice}
+          apply={(enabled, paid) => perform('web_settings', { enabled, paid })} />,
         skills: <SkillsManager skills={state.skills} notice={notice} perform={perform} clearNotice={() => setNotice('')}
           disabled={!connected || busy || navigationDisabled || view.revision < (acknowledged[id] ?? 0)} />,
         memory: <MemoryManager memories={state.memories} error={state.memories_error} notice={notice} perform={perform}

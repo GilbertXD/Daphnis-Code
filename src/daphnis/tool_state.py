@@ -6,12 +6,32 @@ from typing import Any
 from .messages import Messages
 
 TOOL_STATE = "daphnis_tool_state"
+TOOL_SCOPE = "daphnis_tool_scope"
 PENDING = "PENDING"
 RUNNING = "RUNNING"
 TERMINATED_SKIP_MESSAGE = "任务已终止，工具未执行。"
 EXECUTION_RESULT_UNKNOWN = "execution_result_unknown"
 EXECUTION_SKIPPED = "execution_skipped"
 _RECOVERY_SOURCE = "daphnis_recovery"
+WORKSPACE_SEARCH = "workspace_search"
+
+
+def canonical_tool_name(name: str) -> str:
+    """Translate the previous workspace search identifiers in saved state."""
+    return WORKSPACE_SEARCH if name in ("search", "daphnis_workspace_search") else name
+
+
+def restore_tool_names(messages: list[dict[str, Any]]) -> None:
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        if not isinstance(calls := message.get("tool_calls"), list):
+            continue
+        for call in calls:
+            if (isinstance(call, dict) and isinstance(function := call.get("function"), dict)
+                and isinstance(name := function.get("name"), str)
+            ):
+                function["name"] = canonical_tool_name(name)
 
 
 def _recovery_result(code: str, message: str) -> str:
@@ -63,11 +83,16 @@ def resolve_tool_placeholders(
     return messages, unknown
 
 
-def stage_tool_group(history: Messages, assistant: dict[str, Any]) -> Messages:
+def stage_tool_group(
+    history: Messages, assistant: dict[str, Any], *, scopes: dict[str, str | None] | None = None,
+) -> Messages:
     group = Messages(history.snapshot())
     group.add(assistant)
     for call in assistant["tool_calls"]:
-        group.add_tool_result(tool_call_id=call["id"], content=None, extra={TOOL_STATE: PENDING})
+        extra = {TOOL_STATE: PENDING}
+        if scopes and (scope := scopes.get(call["id"])):
+            extra[TOOL_SCOPE] = scope
+        group.add_tool_result(tool_call_id=call["id"], content=None, extra=extra)
     return group
 
 

@@ -19,7 +19,7 @@ from .messages import Messages
 from .project import Project, validate_project_id
 from .prompt_groups import PromptGroup
 from .session import Session
-from .tool_state import interrupted_tool_group
+from .tool_state import canonical_tool_name, interrupted_tool_group, restore_tool_names
 from .turn_state import RecoveryKind
 from .usage import UsageTotals
 
@@ -293,6 +293,8 @@ class History:
             thinking=session.thinking,
             enabled_tools=session.enabled_tools,
             disabled_mcp_tools=session.disabled_mcp_tools,
+            web_enabled=session.web_enabled,
+            web_paid_provider=session.web_paid_provider,
             title=session.title,
             compaction=session.compaction,
             system_prompt=session.system_prompt,
@@ -312,6 +314,10 @@ class History:
             "usage": asdict(validated.usage),
         }
         interrupted_tool_group(data["messages"])
+        if validated.web_enabled:
+            data["web_enabled"] = True
+        if validated.web_paid_provider is not None:
+            data["web_paid_provider"] = validated.web_paid_provider
         if validated.disabled_mcp_tools:
             data["disabled_mcp_tools"] = list(validated.disabled_mcp_tools)
         if validated.title is not None:
@@ -384,6 +390,7 @@ class History:
             if not isinstance(checkpoint, dict) or checkpoint.keys() != {"through", "summary"}:
                 raise ValueError("Invalid session compaction checkpoint.")
             checkpoint = CompactionCheckpoint(**checkpoint)
+        restore_tool_names(data["messages"])
         messages = Messages(data["messages"])
         groups = data.get("prompt_groups", [])
         if not isinstance(groups, list) or any(not isinstance(item, dict) for item in groups):
@@ -400,8 +407,10 @@ class History:
             provider=data["provider"],
             model_id=data["model_id"],
             thinking=data["thinking"],
-            enabled_tools=tuple(enabled_tools),
+            enabled_tools=tuple(canonical_tool_name(name) for name in enabled_tools),
             disabled_mcp_tools=tuple(disabled_mcp_tools),
+            web_enabled=data.get("web_enabled", data.get("web_preference") in ("auto", "generic")),
+            web_paid_provider=data.get("web_paid_provider"),
             messages=messages,
             usage=UsageTotals.from_dict(data["usage"]),
             _saved_revision=(session_id, sha256(raw).hexdigest()),

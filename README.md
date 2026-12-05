@@ -46,7 +46,8 @@ uv run --locked --extra web daphnis-web --workspace .
 - 点击项目旁的「×」可移除项目。该项目的会话归入「无项目」，并保留各自的工作目录和历史消息。
 - 恢复会话时使用会话保存的工作目录。项目记录缺失、无效或目录不匹配时，会话显示在「无项目」。
 - 通过会话菜单的「移动」可更改归属。移到其他项目后，后续工具操作使用目标项目的工作目录。移到「无项目」会保留原工作目录。
-- 在侧栏新建、恢复、重命名或删除会话，在输入框下方选择模型和思考档位。打开「Options」切换工具、Skills、MCP 和系统提示词标签页。
+- 在侧栏新建、恢复、重命名或删除会话，在输入框下方选择模型和思考档位。打开「Options」切换工具、联网、Skills、MCP 和系统提示词标签页。
+- 在「Options → 联网」打开「联网搜索」。Daphnis 根据当前模型、连接和费用授权自动选择搜索方式。[联网搜索和网页阅读](docs/web-access.md)
 - 打开「Options → Skills」导入本地 `SKILL.md` 目录并设置加载方式。项目 Skills 随会话工作区切换。[Skills 使用说明](docs/skills.md)
 - 打开「Options → MCP → 发现」，手动添加服务或搜索 Registry 中的远程服务。选择适用于所有工作区的 Global 或只适用于当前工作区的 Project，再选择禁用、始终加载或按需加载。按需服务在模型需要时才激活，工具调用仍按当前会话审批。工具勾选和配置迁移见 [MCP 配置与生命周期](docs/tools.md#mcp-配置与生命周期)。
 - 打开「Options → MCP → Prompts」，选择 MCP Prompt、填写参数并编辑预览，点击「运行」直接开始任务。[MCP Prompts 使用说明](docs/tools.md#mcp-prompts)
@@ -65,6 +66,7 @@ uv run --locked --extra web daphnis-web --workspace .
 - [本地 Skills](docs/skills.md)
 - [上下文压缩与历史回查](docs/context_compaction.md)
 - [工具、审批与 MCP](docs/tools.md)
+- [联网搜索、网页阅读与厂商计费](docs/web-access.md)
 
 ```sh
 uv run --locked --extra web python -m unittest discover -s tests -v

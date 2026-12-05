@@ -171,7 +171,7 @@ class CodeSearchTests(unittest.IsolatedAsyncioTestCase):
             search_excluded_directory=history, attachment_store=attachments, memory_directory=memory,
             skill_state_paths=(history.parent / "skills.json", history.parent / "skills.lock"),
         ).select(
-            ["glob", "grep", "search", "read_file"], mode=ApprovalMode.FULL,
+            ["glob", "grep", "workspace_search", "read_file"], mode=ApprovalMode.FULL,
         ).bind(session=Session(self.workspace, "deepseek", "test"), events=EventBus(), turn_id="turn")
         self.assertEqual((await self.execute("glob", pattern="**/*"))["matches"], ["visible.py"])
         self.assertEqual((await self.execute("grep", pattern="PRIVATE_FIXTURE"))["matches"], [])
@@ -179,8 +179,8 @@ class CodeSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.execute("grep", pattern=".", path=path))["error"]["code"], "sensitive_path")
         direct_read = await self.execute("read_file", path="data/memory/global.json")
         self.assertEqual(direct_read["error"]["code"], "sensitive_path")
-        self.assertEqual((await self.execute("search", query="PRIVATE_FIXTURE_MEMORY_NOTE"))["matches"], [])
-        direct_search = await self.execute("search", query="PRIVATE_FIXTURE", path="data/memory")
+        self.assertEqual((await self.execute("workspace_search", query="PRIVATE_FIXTURE_MEMORY_NOTE"))["matches"], [])
+        direct_search = await self.execute("workspace_search", query="PRIVATE_FIXTURE", path="data/memory")
         self.assertEqual(direct_search["error"]["code"], "sensitive_path")
         (self.workspace / "source-link").symlink_to(self.workspace, target_is_directory=True)
         self.assertEqual((await self.execute("glob", pattern="*", path="source-link"))["error"]["code"], "invalid_path")

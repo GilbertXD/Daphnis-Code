@@ -17,6 +17,12 @@ class UsageTotals:
     cached_prompt_tokens: int = 0
     cache_reported_prompt_tokens: int = 0
     cache_reported_requests: int = 0
+    web_searches: int = 0
+    web_fetches: int = 0
+    web_pages: int = 0
+    web_reported: bool = False
+    web_usage_unknown: bool = False
+    web_fee_unknown: bool = False
 
     def __post_init__(self) -> None:
         for name in (
@@ -28,6 +34,7 @@ class UsageTotals:
             "cached_prompt_tokens",
             "cache_reported_prompt_tokens",
             "cache_reported_requests",
+            "web_searches", "web_fetches", "web_pages",
         ):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
@@ -38,8 +45,9 @@ class UsageTotals:
             raise ValueError("Cached tokens cannot exceed cache-reported prompt tokens.")
         if self.cache_reported_requests > self.reported_requests:
             raise ValueError("Cache-reported requests cannot exceed reported requests.")
-        if type(self.unrecorded) is not bool:
-            raise ValueError("usage.unrecorded must be a boolean.")
+        for name in ("unrecorded", "web_reported", "web_usage_unknown", "web_fee_unknown"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"usage.{name} must be a boolean.")
 
     @property
     def cache_hit_rate(self) -> float | None:
@@ -69,6 +77,12 @@ class UsageTotals:
                 self.cache_reported_prompt_tokens + other.cache_reported_prompt_tokens
             ),
             cache_reported_requests=self.cache_reported_requests + other.cache_reported_requests,
+            web_searches=self.web_searches + other.web_searches,
+            web_fetches=self.web_fetches + other.web_fetches,
+            web_pages=self.web_pages + other.web_pages,
+            web_reported=self.web_reported or other.web_reported,
+            web_usage_unknown=self.web_usage_unknown or other.web_usage_unknown,
+            web_fee_unknown=self.web_fee_unknown or other.web_fee_unknown,
         )
 
 
@@ -114,6 +128,18 @@ def _reported_usage(value: Any) -> UsageTotals | None:
     )
 
 
+def _web_totals(value: Any) -> UsageTotals:
+    if not isinstance(value, dict):
+        return UsageTotals(web_reported=True, web_usage_unknown=True, web_fee_unknown=True)
+    counts = [value.get(name, 0) for name in ("searches", "fetches", "pages")]
+    if any(type(count) is not int or count < 0 for count in counts):
+        return UsageTotals(web_reported=True, web_usage_unknown=True, web_fee_unknown=True)
+    return UsageTotals(
+        web_searches=counts[0], web_fetches=counts[1], web_pages=counts[2],
+        web_reported=True, web_fee_unknown=value.get("extra_fee") != 0,
+    )
+
+
 class UsageTracker:
     """Usage for one Session; each request replaces its latest snapshot."""
 
@@ -123,6 +149,7 @@ class UsageTracker:
         self.turn: UsageTotals | None = None
         self.session = self._base = totals
         self._requests: dict[tuple[bool, int], UsageTotals | None] = {}
+        self._web: dict[tuple[int, str], UsageTotals] = {}
 
     def observe(self, event: Event) -> None:
         if event.session_id != self.session_id:
@@ -132,6 +159,7 @@ class UsageTracker:
             self.turn_id = event.turn_id
             self.turn = UsageTotals()
             self._requests.clear()
+            self._web.clear()
             return
         is_title = event.data.get("purpose") == "title"
         maintenance = event.data.get("maintenance") is True
@@ -139,13 +167,34 @@ class UsageTracker:
             self._base = self.session
             self.turn_id = event.turn_id
             self._requests.clear()
+            self._web.clear()
         if not is_title and event.turn_id != self.turn_id:
             return
         key = (is_title, event.data["request_number"])
-        self._requests.setdefault(key, None)
-        # Null/missing usage is not a new snapshot; an empty object is.
-        if event.name == "model.usage" and event.data.get("usage") is not None:
-            self._requests[key] = _reported_usage(event.data["usage"])
+        if event.name == "web.activity":
+            self._web.setdefault((key[1], ""), _web_totals(None))
+        elif event.name == "tool.finished":
+            if not isinstance(data := event.data.get("web_usage"), dict):
+                return
+            self._web[key[1], event.data["tool_call_id"]] = _web_totals(data)
+        elif event.name == "model.finished":
+            response = event.data.get("response") or {}
+            activity = any(
+                message.get("web_sources") or message.get("web_activity")
+                for choice in response.get("choices", []) if isinstance(choice, dict)
+                and isinstance(message := choice.get("message"), dict)
+            )
+            data = (response.get("usage") or {}).get("web")
+            if activity or data is not None:
+                self._web[key[1], ""] = _web_totals(data)
+        else:
+            self._requests.setdefault(key, None)
+            # Null/missing usage is not a new snapshot; an empty object is.
+            if event.name == "model.usage" and event.data.get("usage") is not None:
+                payload = event.data["usage"]
+                self._requests[key] = _reported_usage(payload)
+                if isinstance(payload, dict) and isinstance(data := payload.get("web"), dict):
+                    self._web[key[1], ""] = _web_totals(data)
         totals = title_totals = UsageTotals()
         for (is_title, _), usage in self._requests.items():
             usage = usage or UsageTotals(requests=1)
@@ -153,6 +202,8 @@ class UsageTracker:
                 title_totals = title_totals.plus(usage)
             else:
                 totals = totals.plus(usage)
+        for web in self._web.values():
+            totals = totals.plus(web)
         if not maintenance:
             self.turn = totals
         self.session = self._base.plus(totals).plus(title_totals)

@@ -13,6 +13,7 @@ from ..attachments import (
     attachment_only_prompt,
 )
 from ..history import SessionScan
+from ..models.web_compatibility import WEB_CONTEXT
 from ..operations import Operations
 from ..prompt_groups import PromptInput
 from .redaction import Redactor
@@ -22,7 +23,7 @@ _EVENT_NAMES = (
     "model.delta", "model.usage", "model.finished", "model.response_error",
     "tool.started", "tool.approval_requested", "tool.question_requested", "tool.blocked", "tool.executing", "tool.finished",
     "mcp.error", "mcp.tools_changed",
-    "context.budget", "context.overflow",
+    "context.budget", "context.overflow", "web.activity",
     "compaction.started", "compaction.finished", "compaction.committed", "compaction.discarded",
 )
 _MAX_EVENT_BYTES = 1024 * 1024
@@ -35,13 +36,14 @@ def _model_view(model):
     return {
         field.name: getattr(model, field.name)
         for field in fields(model)
-        if field.name not in {"token_counter", "image_token_estimator", "thinking_output_tokens"}
+        if field.name not in {"token_counter", "image_token_estimator", "thinking_output_tokens", "web"}
     }
 
 
 def _browser_messages(messages):
     private = set()
     for index, message in enumerate(messages):
+        message.pop(WEB_CONTEXT, None)
         if message["role"] != "tool":
             private = {call["id"] for call in message.get("tool_calls") or ()
                        if call.get("function", {}).get("name") in ATTACHMENT_TOOLS}
@@ -159,6 +161,10 @@ class Bridge:
             return
         if event.name == "model.finished" and data.get("attachment_sensitive"):
             data = {key: value for key, value in data.items() if key != "response"}
+        elif event.name == "model.finished" and isinstance(response := data.get("response"), dict):
+            for choice in response.get("choices", []):
+                if isinstance(message := choice.get("message"), dict):
+                    message.pop(WEB_CONTEXT, None)
         if event.name == "model.delta":
             if run is None or event.turn_id != run.data["turn_id"]:
                 return
@@ -299,6 +305,7 @@ class Bridge:
                 "system_prompt": ops.get_system_prompt(session),
                 "enabled_tools": ops.enabled_tools(session),
                 "approval_mode": ops.approval_mode(session),
+                "web": ops.web_settings(session),
             }),
         }
 

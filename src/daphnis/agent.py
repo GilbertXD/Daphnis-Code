@@ -76,6 +76,7 @@ from .session import Session
 from .token_budget import TokenBudget, request_budget
 from .tool_state import (
     PENDING,
+    TOOL_SCOPE,
     TOOL_STATE,
     interrupted_tool_group,
     resolve_tool_placeholders,
@@ -95,6 +96,7 @@ from .turn_state import (
     RecoveryKind,
     recovery_state,
 )
+from .web_access import NativeWeb
 
 logger = logging.getLogger(__name__)
 _ACTIVE_SESSIONS: set[str] = set()
@@ -172,6 +174,7 @@ class Agent:
         provider: str,
         catalog: Sequence[ModelInfo] = MODELS,
         custom_compatibility: bool = False,
+        native_web: NativeWeb | None = None,
         tools: ToolRegistry | ToolExecutor | None = None,
         tool_catalog: Callable[[], ToolExecutor] | None = None,
         context: Context | None = None,
@@ -208,6 +211,7 @@ class Agent:
         self._catalog = tuple(catalog)
         validate_catalog(self._catalog)
         self._custom_compatibility = custom_compatibility
+        self._native_web = native_web or NativeWeb()
         self.tools = tools
         self._tool_catalog = tool_catalog
         self.context = context if context is not None else Context()
@@ -232,13 +236,16 @@ class Agent:
         extra_body: dict[str, Any],
         extra_headers: dict[str, str] | None,
         private_values: tuple[str, ...] = (),
+        native_web: NativeWeb | None = None,
     ) -> dict[str, Any]:
+        web_options = {"native_web": native_web} if native_web else {}
         if not stream:
             response = await self._client.create(
                 model=model,
                 messages=messages,
                 extra_body=extra_body,
                 extra_headers=extra_headers,
+                **web_options,
             )
             if "error" in response and is_context_overflow(response):
                 raise ContextOverflowError
@@ -257,11 +264,17 @@ class Agent:
             messages=messages,
             extra_body=extra_body,
             extra_headers=extra_headers,
+            **web_options,
         ) as chunks:
             async for chunk in chunks:
                 if "error" in chunk and is_context_overflow(chunk):
                     raise ContextOverflowError(retryable=not streamed)
                 accumulator.add_chunk(chunk)
+                for choice in chunk["choices"]:
+                    if choice["index"] == 0 and isinstance(event := choice.get("web_event"), dict):
+                        if private_values:
+                            event = hide_attachment_echo(event, private_values)
+                        await self.events.emit("web.activity", **event_fields, activity=event)
                 streamed |= any(
                     any(value for key, value in choice["delta"].items() if key != "role")
                     for choice in chunk["choices"]
@@ -967,10 +980,16 @@ class Agent:
 
                 tool_error = None
                 skill_loaded = {}
+                web_usage = {}
                 try:
                     if tools is None:
                         raise ToolCallValidationError("Tool is no longer enabled.", code="unknown_tool")
                     if isinstance(tools, ToolExecutor):
+                        if (scope := committed[index].get(TOOL_SCOPE)) and scope != tools.execution_scope(tool_fields["name"]):
+                            raise ToolCallValidationError(
+                                "The saved tool call belongs to a different configured route. Plan a new call.",
+                                code="tool_route_changed",
+                            )
                         result = await tools.execute(
                             call, request_number=tool_fields["request_number"], before_execute=before_execute,
                         )
@@ -984,6 +1003,9 @@ class Agent:
                     if isinstance(tools, ToolExecutor):
                         if not result.value.get("ok", False):
                             tool_error = result.value.get("error")
+                        elif (tools.execution_scope(tool_fields["name"])
+                              and isinstance(usage := result.value.get("web_usage"), dict)):
+                            web_usage = {"web_usage": usage}
                         elif tool_fields["name"] == "read_skill" and result.value.get("path") == "SKILL.md":
                             skill_id = result.value["skill_id"]
                             skill_loaded = {"loaded_skill": {"id": skill_id, "name": skill_id.split(":", 1)[1]}}
@@ -1001,7 +1023,7 @@ class Agent:
                 await commit(
                     update_tool_result(committed, index, call_id, content=content),
                     tool_finished={
-                        **tool_fields, **skill_loaded, "status": "ERROR" if tool_error else "COMPLETED",
+                        **tool_fields, **skill_loaded, **web_usage, "status": "ERROR" if tool_error else "COMPLETED",
                         "content": ("[附件工具输出已隐藏]" if call["function"]["name"] in ATTACHMENT_TOOLS else content),
                         "error": tool_error,
                     },
@@ -1031,7 +1053,7 @@ class Agent:
             async def send_request(
                 messages: list[dict[str, Any]], body: dict[str, Any], budget: TokenBudget,
             ) -> tuple[dict[str, Any], dict[str, Any]]:
-                nonlocal requests, primary_requests, retried_documents
+                nonlocal requests, primary_requests, retried_documents, side_effects
                 private_values = ()
                 if any(IMAGE_REFS in message for message in messages):
                     if projected_image_bytes(messages) > MAX_IMAGE_REQUEST_BYTES:
@@ -1077,11 +1099,15 @@ class Agent:
                         "context.budget", **request_fields, **asdict(budget),
                         provider=provider, model_id=model_id,
                     )
+                    native_web = self._native_web if self._native_web.search or self._native_web.fetch else None
+                    if native_web:
+                        side_effects = True
                     try:
                         response = await self._request(
                             model=model_id, messages=prepared.messages if prepared else messages, stream=stream,
                             event_fields=request_fields, extra_body=body, extra_headers=extra_headers,
                             private_values=private_values + (prepared.private_values if prepared else ()),
+                            native_web=native_web,
                         )
                     except (APIError, ResponseError) as exc:
                         if is_http_context_overflow(exc):
@@ -1343,7 +1369,9 @@ class Agent:
                 if calls_executed + len(calls) > self.max_tool_calls:
                     raise RuntimeError("Maximum tool-call count exceeded.")
                 first_result = len(committed) + 1
-                await commit(stage_tool_group(session.messages, message).snapshot())
+                scopes = {call["id"]: tools.execution_scope(call["function"]["name"])
+                          for call in calls} if isinstance(tools, ToolExecutor) else None
+                await commit(stage_tool_group(session.messages, message, scopes=scopes).snapshot())
                 for index, call in enumerate(calls, start=first_result):
                     await process_tool(call, index, request_fields)
             if status is not TurnStatus.COMPLETED:

@@ -6,6 +6,7 @@ from typing import Any
 
 from ._json import validate_json
 from .errors import ValidationError
+from .models.web_compatibility import REASONING_PREFIX, WEB_MESSAGE_FIELDS
 
 _RESPONSE_METADATA_FIELDS = ("id", "model", "created")
 
@@ -160,8 +161,10 @@ class _ChoiceState:
     role: str | None = None
     content_parts: list[str] = field(default_factory=list)
     reasoning_parts: list[str] = field(default_factory=list)
+    reasoning_prefix: str = ""
     finish_reason: str | None = None
     tool_calls: dict[int, _ToolCallState] = field(default_factory=dict)
+    web: dict[str, Any] = field(default_factory=dict)
 
 
 class ResponseAccumulator:
@@ -278,6 +281,9 @@ class ResponseAccumulator:
             if state.finish_reason is not None:
                 continue
             delta = choice["delta"]
+            for name in WEB_MESSAGE_FIELDS:
+                if value := delta.get(name):
+                    state.web[name] = value
 
             role = delta.get("role")
             if role is not None:
@@ -290,6 +296,8 @@ class ResponseAccumulator:
             reasoning = delta.get("reasoning_content")
             if reasoning is not None:
                 state.reasoning_parts.append(reasoning)
+            if isinstance(prefix := choice.get(REASONING_PREFIX), str):
+                state.reasoning_prefix = prefix
 
             for call in delta.get("tool_calls") or []:
                 tool = state.tool_calls.setdefault(call["index"], _ToolCallState())
@@ -321,7 +329,7 @@ class ResponseAccumulator:
         choices: list[dict[str, Any]] = []
 
         for index, state in sorted(self._choices.items()):
-            message: dict[str, Any] = {}
+            message = deepcopy(state.web)
 
             if state.role is not None:
                 message["role"] = state.role
@@ -338,7 +346,7 @@ class ResponseAccumulator:
             )
 
             if state.reasoning_parts:
-                message["reasoning_content"] = "".join(state.reasoning_parts)
+                message["reasoning_content"] = "".join(state.reasoning_parts).removeprefix(state.reasoning_prefix)
 
             if state.tool_calls:
                 tool_calls: list[dict[str, Any]] = []

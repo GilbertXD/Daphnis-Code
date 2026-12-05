@@ -75,7 +75,7 @@ class ToolsTests(unittest.IsolatedAsyncioTestCase):
                 call("read_file", path="./.env"),
                 call("read_file", path="alias"),
                 call("read_file", path="hardlink"),
-                call("search", query="synthetic-P9", mode="content"),
+                call("workspace_search", query="synthetic-P9", mode="content"),
                 call("read_file", path=".env.example"),
                 call("read_file", path="code.py"),
             ]
@@ -141,7 +141,7 @@ class ToolsTests(unittest.IsolatedAsyncioTestCase):
             (workspace / "alias").symlink_to(".env")
             approval = AsyncMock(return_value=ApprovalDecision.ALLOW_ONCE)
             tools = bound(workspace, approval=approval)
-            names = ["read_file", "search", "run_command"]
+            names = ["read_file", "workspace_search", "run_command"]
             reads = [
                 (call("read_file", path=".env"), "content"),
                 (call("run_command", argv=["cat", "alias"]), "stdout"),
@@ -158,7 +158,7 @@ class ToolsTests(unittest.IsolatedAsyncioTestCase):
             full = tools.select(names, mode=ApprovalMode.FULL)
             result = await full.execute(call("run_command", argv=["head", "-1", ".env"]))
             self.assertEqual(result.value.get("stdout"), "EXAMPLE=synthetic\n")
-            result = await full.execute(call("search", query="synthetic", mode="content"))
+            result = await full.execute(call("workspace_search", query="synthetic", mode="content"))
             self.assertEqual([match["path"] for match in result.value["matches"]], [".env"])
             approval.assert_not_awaited()
 
@@ -186,7 +186,7 @@ class ToolsTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(short.value["truncated"])
             listing = await tools.execute(call("list_directory", max_entries=1))
             self.assertTrue(listing.value["truncated"])
-            found = await tools.execute(call("search", query="needle", mode="content"))
+            found = await tools.execute(call("workspace_search", query="needle", mode="content"))
             self.assertEqual(
                 [item["path"] for item in found.value["matches"]], ["hello.txt"]
             )

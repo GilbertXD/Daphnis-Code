@@ -9,10 +9,10 @@ import httpx2
 _TRANSLATION = (ip_network("64:ff9b::/96"), ip_network("64:ff9b:1::/48"))
 
 
-def _public_ip(value: str) -> bool:
+def is_public_ip(value: str) -> bool:
     address = ip_address(value)
     if isinstance(address, IPv6Address) and (
-        address.ipv4_mapped or address.sixtofour or address.teredo
+        address.ipv4_mapped or address.sixtofour or address.teredo or address.is_site_local
         or any(address in network for network in _TRANSLATION)
     ):
         return False
@@ -32,7 +32,7 @@ def public_url(url: httpx2.URL) -> None:
         if "." not in host or host.endswith((".localhost", ".local", ".internal", ".home.arpa")):
             raise ValueError("在线发现不允许本机或内网地址。") from None
     else:
-        if not _public_ip(host):
+        if not is_public_ip(host):
             raise ValueError("在线发现不允许本机或内网地址。")
 
 
@@ -61,6 +61,6 @@ async def public_transport(url: httpx2.URL) -> PublicHTTPTransport:
     except (OSError, TimeoutError):
         raise ValueError("无法解析 MCP 服务地址。") from None
     addresses = [record[4][0] for record in records]
-    if not addresses or not all(map(_public_ip, addresses)):
+    if not addresses or not all(map(is_public_ip, addresses)):
         raise ValueError("MCP 服务地址解析到非公网地址，已阻止连接。")
     return PublicHTTPTransport(next((address for address in addresses if ":" not in address), addresses[0]))

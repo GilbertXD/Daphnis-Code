@@ -292,7 +292,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(search.value["truncated"])
             exact = await call(ApprovalMode.AUTO, "search_attachment", {"query": "NEEDLE"})
             self.assertEqual(exact.value["matches"], [])
-            workspace_search = await call(ApprovalMode.AUTO, "search", {
+            workspace_search = await call(ApprovalMode.AUTO, "workspace_search", {
                 "query": "NEEDLE", "case_sensitive": False, "mode": "content", "max_results": 2,
             })
             self.assertEqual([(hit["path"], hit["line"]) for hit in workspace_search.value["matches"]],
@@ -307,7 +307,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
                 "path": str(history.attachments.directory / session.id / f"{item.id}.txt"),
             })
             self.assertEqual(raw.value["error"]["code"], "sensitive_path")
-            raw_search = await call(ApprovalMode.FULL, "search", {
+            raw_search = await call(ApprovalMode.FULL, "workspace_search", {
                 "path": str(history.attachments.directory), "query": "needle", "mode": "content",
             })
             self.assertEqual(raw_search.value["error"]["code"], "sensitive_path")

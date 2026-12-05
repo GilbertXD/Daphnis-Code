@@ -5,6 +5,7 @@ description = "Local coding agent with built-in model communication."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "ddgs>=9.16.1",
     "google-re2>=1.1,<2",
     "httpx>=0.28.1",
     "httpx2>=2.16,<3",
@@ -13,6 +14,7 @@ dependencies = [
     "pillow>=12.3,<14",
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0.3,<7",
+    "trafilatura>=2.4.0",
     "uritemplate>=4.2,<5",
 ]
 

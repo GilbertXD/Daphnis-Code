@@ -126,11 +126,32 @@ type HistoryIssue = { filename: string; error: string }
 
 export type ToolCall = { id: string; function: { name: string; arguments: string } }
 export type LoadedSkill = { id: string; name: string }
+export type WebSettings = {
+  enabled: boolean
+  mode: 'native' | 'provider' | 'generic' | 'disabled'
+  native_fetch: boolean
+  local_fetch: boolean
+  paid: boolean
+  has_paid_option: boolean
+}
+export type WebSource = { title: string; url: string }
+export type WebActivity = {
+  id?: string
+  action: 'search' | 'fetch'
+  status: 'running' | 'completed' | 'failed'
+  queries?: string[]
+  url?: string
+  sources?: WebSource[]
+  error?: string
+}
+
 export type Message = {
   role: string
   content?: string | { type: string; text?: string }[] | null
   refusal?: string | null
   reasoning_content?: string | null
+  web_sources?: WebSource[]
+  web_activity?: WebActivity[]
   tool_calls?: ToolCall[] | null
   tool_call_id?: string
   daphnis_tool_state?: 'PENDING' | 'RUNNING'
@@ -162,6 +183,12 @@ export type Usage = {
   cached_prompt_tokens: number
   cache_reported_prompt_tokens: number
   cache_reported_requests: number
+  web_searches: number
+  web_fetches: number
+  web_pages: number
+  web_reported: boolean
+  web_usage_unknown: boolean
+  web_fee_unknown: boolean
 }
 
 export type ContextBudget = {
@@ -223,6 +250,7 @@ export type EventData = {
   committed_count?: number
   chunks?: number
   omitted?: string
+  activity?: WebActivity
   loaded_skill?: LoadedSkill
   loaded_skills?: LoadedSkill[]
 }
@@ -294,6 +322,7 @@ type State = {
   enabled_tools: string[]
   effective_tools: string[]
   approval_mode: ApprovalMode
+  web: WebSettings
 }
 
 type SharedState = Pick<State,

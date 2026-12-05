@@ -10,6 +10,8 @@ from typing import Any
 from .._json import validate_json
 from ..errors import ValidationError
 from ..messages import validate_message
+from ..web_access import NativeWeb
+from .web_compatibility import WEB_MESSAGE_FIELDS, WebCompatibility, safe_message
 
 _PROTOCOL_FIELDS = {"model", "messages", "stream"}
 _MESSAGE_PROTOCOL_FIELDS = {"role", "content"}
@@ -143,6 +145,7 @@ class Compatibility:
         message_field_mappings: dict[str, dict[str, str]] | None = None,
         content_part_mappings: dict | None = None,
         validator: Callable[[dict[str, Any]], None] | None = None,
+        web: WebCompatibility | None = None,
     ) -> None:
         mappings = {} if field_mappings is None else field_mappings
 
@@ -220,6 +223,7 @@ class Compatibility:
         self._message_field_mappings = deepcopy(message_mappings)
         self._content_part_mappings = _content_rules(content_part_mappings)
         self._validator = validator
+        self.web = web
 
     def _map_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Rename message fields in an already isolated request snapshot."""
@@ -276,7 +280,7 @@ class Compatibility:
             result.append({**message, "content": parts})
         return result
 
-    def apply(self, body: dict[str, Any]) -> dict[str, Any]:
+    def apply(self, body: dict[str, Any], *, native_web: NativeWeb | None = None) -> dict[str, Any]:
         """Apply mappings once and return an independent JSON snapshot."""
         if not isinstance(body, dict):
             raise ValidationError("Compatibility input must be an object.")
@@ -304,6 +308,20 @@ class Compatibility:
 
         if self._content_part_mappings and "messages" in result:
             result["messages"] = self._map_content_parts(result["messages"])
+
+        if isinstance(messages := result.get("messages"), list):
+            protocol = self.web if native_web and (native_web.search or native_web.fetch) else None
+            result["messages"] = [
+                safe_message(message, web=protocol)
+                if isinstance(message, dict) and not message.keys().isdisjoint(WEB_MESSAGE_FIELDS) else message
+                for message in messages
+            ]
+        if self.web and native_web:
+            if (self.web.mixed_requires_thinking and result.get("tools")
+                and (result.get("reasoning_effort") == "none" or result.get("thinking") == {"type": "disabled"})
+            ):
+                raise ValidationError("This model requires thinking to combine native web and function tools.")
+            self.web.request(result, native_web)
 
         if self._validator is not None:
             outcome = self._validator(deepcopy(result))

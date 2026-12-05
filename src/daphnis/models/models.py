@@ -1,9 +1,10 @@
 """Manually maintained model capabilities, independent of provider adapters."""
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ..token_budget import DEFAULT_COUNTER, TokenCounter
+from ..web_access import WebCapability
 from .image_budget import (
     conservative_image_token_reserve,
     deepseek_image_token_reserve,
@@ -25,6 +26,7 @@ class ModelInfo:
     supports_document: bool | None = None
     image_token_estimator: Callable[[int, int], int] = conservative_image_token_reserve
     thinking_output_tokens: tuple[tuple[str, int], ...] = ()
+    web: WebCapability = field(default_factory=WebCapability)
 
     def __post_init__(self) -> None:
         for name in ("id", "provider"):
@@ -85,6 +87,7 @@ DEEPSEEK_MODELS = (
     ModelInfo(
         id="deepseek-flash",
         provider="deepseek",
+        web=WebCapability(native_search=True, native_fetch=True, provider_search=True, provider_paid=True),
         context_window=1_048_576,
         max_output_tokens=393_216,
         default_output_tokens=65_536,
@@ -98,6 +101,7 @@ DEEPSEEK_MODELS = (
     ModelInfo(
         id="deepseek-v4-pro",
         provider="deepseek",
+        web=WebCapability(provider_search=True, provider_paid=True),
         context_window=1_048_576,
         max_output_tokens=393_216,
         default_output_tokens=65_536,
@@ -112,6 +116,7 @@ MIMO_MODELS = (
     ModelInfo(
         id="mimo-v2.6-pro",
         provider="mimo",
+        web=WebCapability(native_search=True, native_paid=True),
         context_window=1_048_576,
         max_output_tokens=131_072,
         default_output_tokens=131_072,
@@ -123,6 +128,7 @@ MIMO_MODELS = (
     ModelInfo(
         id="mimo-v2.6-flash",
         provider="mimo",
+        web=WebCapability(native_search=True, native_paid=True),
         context_window=1_048_576,
         max_output_tokens=131_072,
         default_output_tokens=131_072,

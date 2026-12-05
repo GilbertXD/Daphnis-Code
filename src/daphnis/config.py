@@ -120,6 +120,10 @@ def environment_connections() -> tuple[str, str, dict[str, dict[str, Any]]]:
                 "base_url": address,
                 "api_key": os.getenv(f"{prefix}_API_KEY") or None,
             }
+            if os.getenv(f"{prefix}_NATIVE_WEB_SEARCH") == "1":
+                connections[name]["web_native"] = True
+            if os.getenv(f"{prefix}_PROVIDER_WEB_SEARCH") == "1":
+                connections[name]["web_provider"] = True
     if not provider or not model_id or provider not in connections:
         raise ValueError("请在 .env 配置 LLM_PROVIDER、LLM_MODEL 和对应的 Base URL。")
     return provider, model_id, connections

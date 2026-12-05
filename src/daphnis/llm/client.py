@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from math import isfinite
 from types import TracebackType
 from typing import Any, Self
@@ -13,6 +13,8 @@ from .._json import decode_json, validate_json
 from ..errors import APIError, ResponseError, TransportError, ValidationError
 from ..messages import validate_message
 from ..models.compatibility import Compatibility
+from ..models.web_compatibility import clear_client_fields
+from ..web_access import NativeWeb
 from .streaming import iter_chunks
 
 
@@ -100,6 +102,7 @@ class ChatClient:
         extra_body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
         stream: bool = False,
+        native_web: NativeWeb | None = None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
         _validate_request(model=model, messages=messages)
 
@@ -123,7 +126,8 @@ class ChatClient:
             body.update(extra_body)
 
         if self._compatibility is not None:
-            body = self._compatibility.apply(body)
+            body = (self._compatibility.apply(body, native_web=native_web) if native_web
+                    else self._compatibility.apply(body))
 
         validate_json(body)
         headers = _validate_headers(
@@ -139,6 +143,7 @@ class ChatClient:
         messages: list[dict[str, Any]],
         extra_body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
+        native_web: NativeWeb | None = None,
     ) -> dict[str, Any]:
         """Send one non-streaming Chat Completions request."""
 
@@ -147,6 +152,7 @@ class ChatClient:
             messages=messages,
             extra_body=extra_body,
             extra_headers=extra_headers,
+            native_web=native_web,
         )
 
         try:
@@ -180,7 +186,9 @@ class ChatClient:
                 response=response,
             )
 
-        return data
+        clear_client_fields(data, "message")
+        web = self._compatibility.web if native_web and self._compatibility else None
+        return web.response(data, "message") if web else data
 
     @asynccontextmanager
     async def stream(
@@ -190,6 +198,7 @@ class ChatClient:
         messages: list[dict[str, Any]],
         extra_body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
+        native_web: NativeWeb | None = None,
     ) -> AsyncGenerator[AsyncIterator[dict[str, Any]], None]:
         """Open a streaming request and yield its JSON chunks."""
         body, headers = self._prepare_request(
@@ -198,6 +207,7 @@ class ChatClient:
             extra_body=extra_body,
             extra_headers=extra_headers,
             stream=True,
+            native_web=native_web,
         )
 
         request = self._http.build_request(
@@ -241,11 +251,16 @@ class ChatClient:
                     response=response,
                 )
 
-            chunks = iter_chunks(response)
-            try:
+            web = self._compatibility.web if native_web and self._compatibility else None
+
+            async def read() -> AsyncGenerator[dict[str, Any], None]:
+                async with aclosing(iter_chunks(response)) as chunks:
+                    async for chunk in chunks:
+                        clear_client_fields(chunk, "delta")
+                        yield web.response(chunk, "delta") if web else chunk
+
+            async with aclosing(read()) as chunks:
                 yield chunks
-            finally:
-                await chunks.aclose()
         finally:
             await response.aclose()
 

@@ -17,6 +17,7 @@ from ..events import EventBus
 from ..mcp import MCPConnection
 from ..redaction import Redactor
 from ..session import Session
+from ..tool_state import WORKSPACE_SEARCH
 from .approval import (
     ApprovalCallback,
     ApprovalDecision,
@@ -47,6 +48,8 @@ from .search import prepare_search
 from .shell import prepare_command
 from .skills import prepare_skill
 from .tool_registry import ToolRegistry, ToolResult
+from .web_tools import DEFINITIONS as WEB_DEFINITIONS
+from .web_tools import WEB_TOOLS, WebTools
 
 if TYPE_CHECKING:
     from ..skills import SkillSnapshot
@@ -168,6 +171,7 @@ class ToolExecutor:
         memory_directory: Path | None = None,
         skill_state_paths: tuple[Path, ...] = (),
         retrieval: RetrievalEngine,
+        web: WebTools | None = None,
     ) -> None:
         self._registry = registry
         self._approval = approval
@@ -185,6 +189,7 @@ class ToolExecutor:
         self._memory_directory = memory_directory
         self._skill_state_paths = tuple(_lock_path(path) for path in skill_state_paths)
         self._retrieval = retrieval
+        self._web = web
 
     def names(self) -> tuple[str, ...]:
         return self._registry.names()
@@ -193,10 +198,19 @@ class ToolExecutor:
         return self._registry.definitions()
 
     def select(
-        self, names: list[str], *, mode: ApprovalMode | None = None
+        self, names: list[str], *, mode: ApprovalMode | None = None, web: WebTools | None = None,
     ) -> "ToolExecutor":
+        registry = self._registry.select(names)
+        for name in web.names if web else ():
+            description, properties, required = WEB_DEFINITIONS[name]
+            registry.register(
+                name=name, description=description,
+                parameters={"type": "object", "properties": properties,
+                            "required": required, "additionalProperties": False},
+                handler=_guarded_handler(name),
+            )
         return ToolExecutor(
-            self._registry.select(names),
+            registry,
             approval=self._approval,
             question=self._question,
             binding=self._binding,
@@ -212,7 +226,11 @@ class ToolExecutor:
             memory_directory=self._memory_directory,
             skill_state_paths=self._skill_state_paths,
             retrieval=self._retrieval,
+            web=web,
         )
+
+    def execution_scope(self, name: str) -> str | None:
+        return self._web.scope(name) if self._web else None
 
     def bind(
         self, *, session: Session, events: EventBus, turn_id: str, skills: "SkillSnapshot | None" = None
@@ -239,6 +257,7 @@ class ToolExecutor:
             memory_directory=self._memory_directory,
             skill_state_paths=self._skill_state_paths,
             retrieval=self._retrieval,
+            web=self._web,
         )
 
     async def execute(
@@ -328,7 +347,9 @@ class ToolExecutor:
                 operation = prepare_question(arguments, binding.session_id, binding.turn_id, call["id"], self._question)
             elif name == "read_skill":
                 operation = prepare_skill(arguments, binding.skills)
-            elif name == "search":
+            elif name in WEB_TOOLS and self._web is not None:
+                operation = self._web.prepare(name, arguments, self._redactor)
+            elif name == WORKSPACE_SEARCH:
                 operation = prepare_search(
                     arguments, binding.workspace.path, excluded=self._search_excluded_directory,
                     attachment_directory=self._attachment_store.directory if self._attachment_store else None,
@@ -580,8 +601,8 @@ def create_tools(
             },
             [],
         ),
-        "search": (
-            "Bounded filename/content search; skips symlinks and common caches.",
+        WORKSPACE_SEARCH: (
+            "Find file names or text inside the local workspace.",
             {
                 "query": {"type": "string", "minLength": 1, "maxLength": 1000},
                 "path": text_path,
@@ -656,7 +677,7 @@ def create_tools(
             (
                 "Execute argv, never a shell string. No pipelines, shell/inline "
                 "interpreters or dangerous commands. File access and unclassified "
-                "arguments require approval. Prefer read_file, list_directory and search "
+                "arguments require approval. Prefer read_file, list_directory and workspace_search "
                 "for workspace inspection. Output is bounded."
             ),
             {
