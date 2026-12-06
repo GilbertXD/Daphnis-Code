@@ -10,7 +10,7 @@ CLI 发行版可独立安装与运行，无需克隆源码仓库、构建前端�
 
 ### 环境要求
 
-* **操作系统**：macOS（ARM64 优先支持；Intel x86_64 视实测兼容情况而定）或 Linux（x86_64）。文件工具和会话锁依赖 POSIX 接口，暂不支持 Windows。
+* **操作系统**：正式支持 macOS（ARM64 / Apple Silicon）与 Linux（x86_64）。文件工具和会话锁依赖 POSIX 接口，暂不支持 Windows；Intel Mac（x86_64）因上游依赖缺少预编译 Wheel，暂不作为首版正式支持平台。
 * **工具**：[uv](https://docs.astral.sh/uv/)（会自动管理兼容的 Python 3.11–3.14 运行时，无需 Node.js）。
 
 ### 安装、升级与卸载
