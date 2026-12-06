@@ -17,6 +17,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, TypeVar
 
+from dotenv import dotenv_values
+
 from . import __version__
 from .agent import TurnStatus, assistant_text
 from .attachments import ATTACHMENT_TOOLS
@@ -285,8 +287,11 @@ def _validate_run(args: argparse.Namespace) -> None:
         target = args.output_last_message.expanduser()
         if target.exists() and target.is_dir():
             raise ValueError("--output-last-message must be a file path, not a directory.")
-        if target.parent.exists() and not target.parent.is_dir():
-            raise ValueError("--output-last-message parent path is not a directory.")
+        for ancestor in target.parents:
+            if ancestor.exists():
+                if not ancestor.is_dir():
+                    raise ValueError("--output-last-message parent path is not a directory.")
+                break
 
 
 def _resolve_workspace(args: argparse.Namespace) -> Path:
@@ -423,6 +428,53 @@ def _public_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return cleaned
 
 
+def _dotenv_environment() -> dict[str, str]:
+    """Read .env values for offline redaction without mutating os.environ."""
+    try:
+        home = daphnis_home()
+    except ValueError:
+        return {}
+    isolated = "DAPHNIS_HOME" in os.environ
+    paths = [home / ".env"]
+    if not isolated:
+        paths.append(Path.cwd() / ".env")
+    values: dict[str, str] = {}
+    for path in paths:
+        try:
+            if not path.is_file():
+                continue
+            loaded = dotenv_values(path)
+        except OSError:
+            continue
+        for key, value in loaded.items():
+            if not isolated and key == "DAPHNIS_HOME":
+                continue
+            if value and key not in values:
+                values[key] = value
+    return values
+
+
+def _redact_cli_field(redactor: Redactor, key: str, value: Any) -> Any:
+    if key in _PUBLIC_FIELDS:
+        return value
+    redacted = redactor.json(value)
+    # MCP server `options.env` stores variable-name mappings, not resolved secret values.
+    if key == "server" and isinstance(value, dict) and isinstance(redacted, dict):
+        if isinstance(raw_opts := value.get("options"), dict) and "env" in raw_opts and isinstance(redacted.get("options"), dict):
+            redacted["options"]["env"] = dict(raw_opts["env"])
+    elif key in {"servers", "imported"} and isinstance(value, list) and isinstance(redacted, list):
+        for raw_item, red_item in zip(value, redacted, strict=True):
+            if (
+                isinstance(raw_item, dict)
+                and isinstance(red_item, dict)
+                and isinstance(raw_opts := raw_item.get("options"), dict)
+                and "env" in raw_opts
+                and isinstance(red_item.get("options"), dict)
+            ):
+                red_item["options"]["env"] = dict(raw_opts["env"])
+    return redacted
+
+
 class Protocol:
     def __init__(self, stdout, output: str):
         self.stdout = stdout
@@ -437,13 +489,15 @@ class Protocol:
         self.startup_events: list[Event] = []
         self.delta_tails: dict[tuple, str] = {}
         self.secret_env_names: set[str] = set()
+        self.extra_secrets: set[str] = set()
         self.redactor = Redactor(())
         self.refresh_secrets()
 
     def refresh_secrets(self) -> None:
-        self.redactor = Redactor(
+        env_secrets = (
             value for key, value in os.environ.items() if key in self.secret_env_names or _SENSITIVE_ENV.search(key)
         )
+        self.redactor = Redactor((*env_secrets, *self.extra_secrets))
         # Tool arguments arrive as fragments of JSON, with string escapes still in place.
         self.argument_secrets = Redactor(
             value
@@ -458,6 +512,21 @@ class Protocol:
             self.secret_env_names.update(config.options.get("env", {}).values())
             if auth := config.options.get("auth"):
                 self.secret_env_names.add(auth["env"])
+        self.refresh_secrets()
+
+    def redact_offline_credentials(self) -> None:
+        """Load secret names/values from mcp.json and .env for offline commands without mutating os.environ."""
+        try:
+            configs = MCPStore(daphnis_home() / "mcp.json").read()
+        except (OSError, TypeError, ValueError):
+            configs = {}
+        for config in configs.values():
+            self.secret_env_names.update(config.options.get("env", {}).values())
+            if auth := config.options.get("auth"):
+                self.secret_env_names.add(auth["env"])
+        for key, value in _dotenv_environment().items():
+            if key in self.secret_env_names or _SENSITIVE_ENV.search(key):
+                self.extra_secrets.add(value)
         self.refresh_secrets()
 
     def write(self, value: str) -> None:
@@ -483,7 +552,7 @@ class Protocol:
             return
         if kind.startswith("cli."):
             data = {
-                key: value if key in _PUBLIC_FIELDS else self.redactor.json(value)
+                key: _redact_cli_field(self.redactor, key, value)
                 for key, value in data.items()
             }
         else:
@@ -654,7 +723,7 @@ def _sessions_show(session_id: str) -> dict:
 
 async def _sessions_delete(session_id: str) -> dict:
     history = History()
-    session = history.load(session_id)
+    session = await finish_io(asyncio.to_thread(history.load, session_id))
     await history.delete(session)
     return _result(
         "COMPLETED", 0, output_text=f"Deleted session {session.id}\n",
@@ -705,7 +774,10 @@ def _skills_command(args: argparse.Namespace) -> dict:
             try:
                 info = store.set_state(info.id, target_state, workspace)
             except Exception:
-                store.remove(info.id, workspace)
+                try:
+                    store.remove(info.id, workspace)
+                except Exception:  # noqa: BLE001 - Preserve original set_state failure.
+                    logging.getLogger(__name__).warning("Could not roll back imported Skill %s.", info.id)
                 raise
         return _result(
             "COMPLETED", 0, output_text=_skill_line(info) + "\n",
@@ -989,13 +1061,15 @@ async def _run_process(argv: list[str], protocol: Protocol) -> dict:
     try:
         args = _parse_args(argv)
         if args.command == "sessions":
+            await finish_io(asyncio.to_thread(protocol.redact_offline_credentials))
             result = await _run_sessions(args)
             return result
         if args.command == "skills":
+            await finish_io(asyncio.to_thread(protocol.redact_offline_credentials))
             result = await finish_io(asyncio.to_thread(_skills_command, args))
             return result
         if args.command == "mcp":
-            protocol.refresh_secrets()
+            await finish_io(asyncio.to_thread(protocol.redact_offline_credentials))
             result = await finish_io(asyncio.to_thread(_mcp_command, args, protocol.redactor))
             return result
         _validate_run(args)

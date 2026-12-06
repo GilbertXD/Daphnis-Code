@@ -607,16 +607,30 @@ class CLITests(unittest.TestCase):
             _, err_data = self.result(self.run_cli("-o", str(out_path), "write error"), 1, "FAILED")
             self.assertIn("disk full", err_data["error"])
 
+        # Nested path under an existing file fails fast with exit 2.
+        self.result(self.run_cli("-o", str(out_path / "nested" / "out.txt"), "bad parent"), 2, "FAILED")
+
     def test_sessions_management_without_api_key(self):
         records, _ = self.result(self.run_cli("session to inspect"))
         sid = records[0]["session_id"]
-        # Inject WEB_CONTEXT and attachment tool entries into saved session to verify redaction in show.
+        # Inject WEB_CONTEXT, attachment tool entries, and .env / MCP secrets into saved session.
+        dotenv_secret = "dotenv-only-provider-credential-98765"
+        mcp_secret = "custom-mcp-credential-xyz-12345"
+        (self.home / ".env").write_text(
+            f"MIMO_API_KEY={dotenv_secret}\nCUSTOM_MCP_VAR={mcp_secret}\n",
+            encoding="utf-8",
+        )
+        MCPStore(self.home / "mcp.json").write({
+            "demo": MCPServerConfig("demo", "on_demand", {
+                "transport": "stdio", "command": "python3", "env": {"CHILD": "CUSTOM_MCP_VAR"},
+            }),
+        })
         saved = self.history.load(sid)
         saved.messages = Messages([
             *saved.messages.snapshot(),
             {
                 "role": "assistant",
-                "content": f"token {API_KEY}",
+                "content": f"token {API_KEY} and {dotenv_secret} and {mcp_secret}",
                 "web_context": {"internal": "hidden-web-context"},
                 "tool_calls": [{
                     "id": "call-att",
@@ -643,7 +657,7 @@ class CLITests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn(sid, text_out)
 
-            # `sessions show <id>` works in json and text, sanitizing private fields.
+            # `sessions show <id>` works in json and text, sanitizing private fields, .env, and MCP secrets.
             _, shown = self.result(self.invoke("sessions", "show", sid, "--output", "json"))
             detail = shown["session"]
             self.assertEqual(detail["id"], sid)
@@ -654,6 +668,8 @@ class CLITests(unittest.TestCase):
             self.assertNotIn("hidden-web-context", raw_json)
             self.assertNotIn("private attachment body", raw_json)
             self.assertNotIn("secret-att", raw_json)
+            self.assertNotIn(dotenv_secret, raw_json)
+            self.assertNotIn(mcp_secret, raw_json)
             code, show_text, _ = self.invoke("sessions", "show", sid, "--output", "text")
             self.assertEqual(code, 0)
             self.assertIn(f"id: {sid}", show_text)
@@ -757,16 +773,24 @@ class CLITests(unittest.TestCase):
         })
 
         no_key_env = {"DAPHNIS_HOME": str(self.home), "PATH": os.environ["PATH"]}
+        dotenv_secret = "dotenv-secret-never-in-args-54321"
+        (self.home / ".env").write_text(f"SERVICE_API_KEY={dotenv_secret}\n", encoding="utf-8")
         with patch.dict(os.environ, no_key_env, clear=True):
             # Add stdio server with --command/--arg/--env -> defaults to global + on_demand.
+            # Env var name mappings like SERVICE_API_KEY=LOCAL_SERVICE_KEY stay intact in JSON output.
             _, added_stdio = self.result(self.invoke(
                 "mcp", "add", "demo", "--command", sys.executable, "--arg", str(demo), "--arg", ".",
-                "--cwd", ".", "--env", "DEMO_TOKEN=LOCAL_DEMO_TOKEN", "--description", "Local demo",
+                "--cwd", ".", "--env", "SERVICE_API_KEY=LOCAL_DEMO_TOKEN", "--description", "Local demo",
                 "--workspace", str(self.workspace), "--output", "json",
             ))
             self.assertEqual(added_stdio["server"]["id"], "global:demo")
             self.assertEqual(added_stdio["server"]["state"], "on_demand")
-            self.assertEqual(added_stdio["server"]["options"]["env"], {"DEMO_TOKEN": "LOCAL_DEMO_TOKEN"})
+            self.assertEqual(added_stdio["server"]["options"]["env"], {"SERVICE_API_KEY": "LOCAL_DEMO_TOKEN"})
+
+            # Reject pasting a .env secret value directly into MCP args.
+            self.result(self.invoke(
+                "mcp", "add", "bad-dotenv", "--command", "python", "--arg", dotenv_secret,
+            ), 2, "FAILED")
 
             # Add project stdio server using `-- cmd arg` syntax.
             _, added_proj = self.result(self.invoke(
