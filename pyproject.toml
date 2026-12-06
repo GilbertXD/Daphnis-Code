@@ -1,6 +1,6 @@
 [project]
 name = "daphnis"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local coding agent with built-in model communication."
 readme = "README.md"
 license = "MIT"

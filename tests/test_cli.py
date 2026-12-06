@@ -24,6 +24,9 @@ from daphnis.cli import Protocol, main
 from daphnis.config import environment_connections
 from daphnis.events import Event
 from daphnis.history import SessionConflictError, SessionLease
+from daphnis.mcp_store import MCPServerConfig, MCPStore
+from daphnis.messages import Messages
+from daphnis.skills import SkillScope, SkillState, SkillStore
 from daphnis.turn_state import RecoveryKind
 
 API_KEY = "fixture-api-credential-with-distinct-fragments"
@@ -186,6 +189,8 @@ class CLITests(unittest.TestCase):
             (("--help",), "usage: daphnis"),
             (("run", "--help"), "usage: daphnis run"),
             (("sessions", "--help"), "usage: daphnis sessions"),
+            (("skills", "--help"), "usage: daphnis skills"),
+            (("mcp", "--help"), "usage: daphnis mcp"),
         ):
             with self.subTest(argv=argv):
                 code, output, stderr = self.invoke(*argv)
@@ -210,6 +215,11 @@ class CLITests(unittest.TestCase):
             ("--session", "x", "--workspace", ".", "prompt"),
             ("--no-deltas", "--output", "json", "prompt"),
             ("--no-deltas", "--output", "text", "prompt"),
+            ("--web", "--no-web", "prompt"),
+            ("--allow-paid-web", "--no-allow-paid-web", "prompt"),
+            ("--no-web", "--allow-paid-web", "prompt"),
+            ("--mcp", "--no-mcp", "prompt"),
+            ("-o", str(self.workspace), "prompt"),
             *[(f"--timeout={value}", "prompt") for value in (0, -1, "inf", "nan", "typo")],
             ("--option-typo", "prompt"), ("  ",),
         )
@@ -259,7 +269,8 @@ class CLITests(unittest.TestCase):
             "protocol_version": "1", "daphnis_version": data["daphnis_version"],
             "workspace": str(self.workspace), "data_dir": str(self.home),
             "model_id": "mimo-v2.6-flash", "provider": "mimo", "resumed": False,
-            "action": "run", "approval_mode": "auto", "mcp_enabled": False, "memory_enabled": False,
+            "action": "run", "approval_mode": "full", "mcp_enabled": True, "memory_enabled": False,
+            "web_enabled": True, "web_mode": "disabled", "web_paid": False,
         })
         kinds = [event["type"] for event in records]
         self.assertEqual(kinds, [
@@ -382,6 +393,13 @@ class CLITests(unittest.TestCase):
 
     def test_noninteractive_permissions_and_question(self):
         (self.workspace / "input.txt").write_text("workspace input", encoding="utf-8")
+        # Default approval mode in v0.2.0 is full.
+        self.responses[:] = [tool_reply(tool_call("run_command", {"argv": ["touch", "default-full.txt"]})), answer()]
+        events, _ = self.result(self.run_cli("--timeout", "3", "default full"))
+        self.assertEqual(events[0]["data"]["approval_mode"], "full")
+        tool = next(event["data"] for event in events if event["type"] == "tool.finished")
+        self.assertTrue(json.loads(tool["content"])["ok"])
+
         for mode, name, arguments, error in (
             ("ask", "write_file", {"path": "ask.txt", "content": "deny"}, "permission_denied"),
             ("auto", "read_file", {"path": "input.txt"}, None),
@@ -401,33 +419,43 @@ class CLITests(unittest.TestCase):
                 else:
                     self.assertTrue(result["ok"], result)
                 self.assertNotIn("tool.question_requested", [event["type"] for event in events])
-        self.assertEqual({path.name for path in self.workspace.iterdir()}, {"input.txt", "full-command.txt"})
+        self.assertEqual(
+            {path.name for path in self.workspace.iterdir()},
+            {"input.txt", "default-full.txt", "full-command.txt"},
+        )
 
-    def test_default_off_features_and_mcp_opt_in(self):
+    def test_default_features_mcp_toggle_and_corrupt_config_reporting(self):
         missing = self.root / "missing-mcp.json"
         with patch.dict(os.environ, {"DAPHNIS_MCP_CONFIG": str(missing)}):
-            records, _ = self.result(self.run_cli("prompt"))
+            # Default MCP is enabled; invalid DAPHNIS_MCP_CONFIG must fail explicitly.
+            _, err_data = self.result(self.run_cli("prompt"), 1, "FAILED")
+            self.assertIn("DAPHNIS_MCP_CONFIG", err_data["error"])
+            # --no-mcp disables MCP and bypasses DAPHNIS_MCP_CONFIG.
+            records, _ = self.result(self.run_cli("--no-mcp", "prompt"))
             self.assertEqual(records[0]["data"]["mcp_enabled"], False)
             self.assertEqual(records[0]["data"]["memory_enabled"], False)
-            self.result(self.run_cli("--mcp", "prompt"), 1, "FAILED")
         self.assertFalse((self.home / "mcp.json").exists())
         self.assertFalse((self.home / "memory").exists())
         config = self.root / "seed-mcp.json"
         config.write_text('{"servers": {}}', encoding="utf-8")
         with patch.dict(os.environ, {"DAPHNIS_MCP_CONFIG": str(config)}):
+            # --mcp remains a compatible no-op; --memory opts into long-term memory.
             records, _ = self.result(self.run_cli("--mcp", "--memory", "prompt"))
         self.assertTrue(records[0]["data"]["mcp_enabled"])
         self.assertTrue(records[0]["data"]["memory_enabled"])
         self.assertTrue((self.home / "mcp.json").is_file())
         (self.home / "mcp.json").write_text("malformed", encoding="utf-8")
-        self.result(self.run_cli("prompt"))
-        self.result(self.run_cli("--mcp", "prompt"), 1, "FAILED")
+        # Corrupted mcp.json must fail explicitly when MCP is enabled (default), not be silently swallowed.
+        _, corrupt_data = self.result(self.run_cli("prompt"), 1, "FAILED")
+        self.assertIn("MCP configuration", corrupt_data["error"])
+        # --no-mcp ignores corrupted mcp.json.
+        self.result(self.run_cli("--no-mcp", "prompt"))
         for body in self.requests:
             tools = {tool["function"]["name"] for tool in body["tools"]}
             self.assertNotIn("activate_mcp", tools)
             self.assertTrue({"history_read", "retrieval"}.issubset(tools))
 
-    def test_mcp_startup_event_and_connection_failure(self):
+    def test_mcp_startup_degradation_on_demand_and_disabled_preservation(self):
         demo = Path(__file__).with_name("mcp_demo_server.py").resolve()
         config = self.root / "seed-mcp.json"
         config.write_text(json.dumps({"servers": {"demo": {
@@ -436,10 +464,12 @@ class CLITests(unittest.TestCase):
         }}}), encoding="utf-8")
         credential = "mcp credential supplied by an arbitrary variable"
         with patch.dict(os.environ, {"DAPHNIS_MCP_CONFIG": str(config), "LOCAL_FIXTURE_VALUE": credential}):
-            self.result(self.run_cli("MCP disabled"))
+            # --no-mcp skips MCP startup completely.
+            self.result(self.run_cli("--no-mcp", "MCP disabled"))
             self.assertFalse((self.workspace / "pid").exists())
+            # Default MCP starts configured 'always' server and redacts its credential env.
             self.responses.append(answer(credential))
-            records, data = self.result(self.run_cli("--mcp", "MCP enabled"))
+            records, data = self.result(self.run_cli("MCP enabled"))
             self.assertEqual(data["output_text"], "[REDACTED]")
             self.assertNotIn(credential, json.dumps(records))
             self.assertEqual([record["type"] for record in records[:3]], [
@@ -447,10 +477,410 @@ class CLITests(unittest.TestCase):
             ])
             with self.assertRaises(ProcessLookupError):
                 os.kill(int((self.workspace / "pid").read_text()), 0)
+            # Connection failure degrades gracefully: emits mcp.error and completes the turn!
             (self.workspace / "stderr-exit").touch()
-            records, data = self.result(self.run_cli("--mcp", "MCP failure"), 1, "FAILED")
-            self.assertEqual([record["type"] for record in records], ["mcp.error", "cli.result"])
-            self.assertIn("MCP server", data["error"])
+            records, data = self.result(self.run_cli("MCP failure degrades"), 0, "COMPLETED")
+            types = [record["type"] for record in records]
+            self.assertEqual(types[:3], ["cli.started", "mcp.error", "turn.started"])
+            self.assertEqual(data["output_text"], "done")
+
+        # Verify on_demand does not spawn at startup, exposes activate_mcp, and preserves disabled servers.
+        (self.workspace / "stderr-exit").unlink(missing_ok=True)
+        (self.workspace / "pid").unlink(missing_ok=True)
+        store = MCPStore(self.home / "mcp.json")
+        store.write({
+            "ondemand": MCPServerConfig("ondemand", "on_demand", {
+                "transport": "stdio", "command": sys.executable, "args": [str(demo), "."],
+                "cwd": str(self.workspace),
+            }, None, "On-demand demo server"),
+            "off": MCPServerConfig("off", "disabled", {
+                "transport": "stdio", "command": sys.executable, "args": [str(demo), "."],
+                "cwd": str(self.workspace),
+            }, None, "Disabled server"),
+        })
+        self.requests.clear()
+        self.result(self.run_cli("Do not activate yet"))
+        self.assertFalse((self.workspace / "pid").exists())
+        first_req = self.requests[0]
+        tool_names = {tool["function"]["name"] for tool in first_req["tools"]}
+        self.assertIn("activate_mcp", tool_names)
+        system_prompt = first_req["messages"][0]["content"]
+        self.assertIn("global:ondemand", system_prompt)
+        self.assertNotIn("global:off", system_prompt)
+        # Explicit disabled state is strictly preserved.
+        reloaded = store.read()
+        self.assertEqual(reloaded["off"].state, "disabled")
+        self.assertEqual(reloaded["ondemand"].state, "on_demand")
+
+        # Model can activate the on_demand MCP server during a turn.
+        self.responses[:] = [
+            tool_reply(tool_call("activate_mcp", {"server_id": "global:ondemand"})),
+            answer("activated"),
+        ]
+        records, data = self.result(self.run_cli("Activate demo"))
+        self.assertEqual(data["output_text"], "activated")
+        self.assertIn("mcp.tools_changed", [r["type"] for r in records])
+        self.assertTrue((self.workspace / "pid").exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.workspace / "pid").read_text()), 0)
+
+    def test_web_defaults_paid_authorization_and_session_resume(self):
+        # 1. Default web is enabled (Tavily works automatically when TAVILY_API_KEY is configured).
+        with patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test-key"}):
+            self.requests.clear()
+            records, _ = self.result(self.run_cli(
+                "--provider", "deepseek", "--model", "deepseek-v4-pro", "check web default",
+            ))
+            started = records[0]["data"]
+            self.assertEqual((started["web_enabled"], started["web_mode"], started["web_paid"]), (True, "tavily", False))
+            tool_names = {tool["function"]["name"] for tool in self.requests[-1]["tools"]}
+            self.assertIn("web_search", tool_names)
+            self.assertIn("web_fetch", tool_names)
+            sid_web_on = records[0]["session_id"]
+
+            # 2. --no-web disables web and persists on session.
+            self.requests.clear()
+            records, _ = self.result(self.run_cli(
+                "--provider", "deepseek", "--model", "deepseek-v4-pro", "--no-web", "disable web",
+            ))
+            started = records[0]["data"]
+            self.assertEqual((started["web_enabled"], started["web_mode"], started["web_paid"]), (False, "disabled", False))
+            tool_names = {tool["function"]["name"] for tool in self.requests[-1]["tools"]}
+            self.assertNotIn("web_search", tool_names)
+            sid_web_off = records[0]["session_id"]
+
+            # 3. Resuming session without web flags preserves saved setting (both OFF and ON).
+            records, _ = self.result(self.invoke("run", "--session", sid_web_off, "resume off"))
+            self.assertEqual(records[0]["data"]["web_enabled"], False)
+            self.assertEqual(records[0]["data"]["web_mode"], "disabled")
+            records, _ = self.result(self.invoke("run", "--session", sid_web_on, "resume on"))
+            self.assertEqual(records[0]["data"]["web_enabled"], True)
+            self.assertEqual(records[0]["data"]["web_mode"], "tavily")
+
+            # 4. Resuming with explicit --web turns it on.
+            records, _ = self.result(self.invoke("run", "--session", sid_web_off, "--web", "turn on"))
+            self.assertEqual(records[0]["data"]["web_enabled"], True)
+            self.assertEqual(records[0]["data"]["web_mode"], "tavily")
+            self.assertTrue(self.history.load(sid_web_off).web_enabled)
+
+        # 5. Paid native web (MiMo) is NOT silently granted by default; requires --allow-paid-web.
+        paid_env = {
+            "MIMO_BASE_URL": "https://api.xiaomimimo.com/v1",
+            "MIMO_NATIVE_WEB_SEARCH": "1",
+        }
+        with patch.dict(os.environ, paid_env):
+            self.requests.clear()
+            records, _ = self.result(self.run_cli("default unpaid"))
+            started = records[0]["data"]
+            self.assertEqual((started["web_enabled"], started["web_mode"], started["web_paid"]), (True, "disabled", False))
+            self.assertNotIn("web_search", {t.get("type") for t in self.requests[-1].get("tools", [])})
+
+            self.requests.clear()
+            records, _ = self.result(self.run_cli("--allow-paid-web", "explicit paid"))
+            started = records[0]["data"]
+            self.assertEqual((started["web_enabled"], started["web_mode"], started["web_paid"]), (True, "native", True))
+            self.assertIn("web_search", {t.get("type") for t in self.requests[-1].get("tools", [])})
+            sid_paid = records[0]["session_id"]
+
+            # Resume preserves paid authorization; --no-allow-paid-web revokes it.
+            records, _ = self.result(self.invoke("run", "--session", sid_paid, "keep paid"))
+            self.assertEqual((records[0]["data"]["web_enabled"], records[0]["data"]["web_paid"]), (True, True))
+            records, _ = self.result(self.invoke("run", "--session", sid_paid, "--no-allow-paid-web", "revoke paid"))
+            self.assertEqual((records[0]["data"]["web_enabled"], records[0]["data"]["web_paid"]), (True, False))
+            self.assertEqual(self.history.load(sid_paid).web_paid_providers, ())
+
+    def test_output_last_message_atomic_redacted_and_skipped_on_failure(self):
+        out_path = self.root / "nested" / "reply.txt"
+        self.responses.append(answer(f"reply {API_KEY} done"))
+        _, data = self.result(self.run_cli("-o", str(out_path), "produce reply"))
+        self.assertEqual(data["output_text"], "reply [REDACTED] done")
+        self.assertEqual(out_path.read_text(encoding="utf-8"), "reply [REDACTED] done")
+        self.assertNotIn(API_KEY, out_path.read_text(encoding="utf-8"))
+
+        # Failed turn must NOT overwrite existing output file.
+        self.responses.append(httpx.Response(500, json={"error": {"message": "boom"}}))
+        self.result(self.run_cli("--output-last-message", str(out_path), "fail turn"), 1, "FAILED")
+        self.assertEqual(out_path.read_text(encoding="utf-8"), "reply [REDACTED] done")
+
+        # Write error reports exit 1 cleanly.
+        with patch("daphnis.cli._write_text_atomic", side_effect=OSError("disk full")):
+            _, err_data = self.result(self.run_cli("-o", str(out_path), "write error"), 1, "FAILED")
+            self.assertIn("disk full", err_data["error"])
+
+    def test_sessions_management_without_api_key(self):
+        records, _ = self.result(self.run_cli("session to inspect"))
+        sid = records[0]["session_id"]
+        # Inject WEB_CONTEXT and attachment tool entries into saved session to verify redaction in show.
+        saved = self.history.load(sid)
+        saved.messages = Messages([
+            *saved.messages.snapshot(),
+            {
+                "role": "assistant",
+                "content": f"token {API_KEY}",
+                "web_context": {"internal": "hidden-web-context"},
+                "tool_calls": [{
+                    "id": "call-att",
+                    "type": "function",
+                    "function": {"name": "read_attachment", "arguments": '{"id":"secret-att"}'},
+                }],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call-att",
+                "content": "private attachment body",
+            },
+        ])
+        self.history.save(saved)
+
+        no_key_env = {"DAPHNIS_HOME": str(self.home), "PATH": os.environ["PATH"]}
+        with patch.dict(os.environ, no_key_env, clear=True):
+            # Bare `sessions` and `sessions list` both work without API key.
+            _, bare = self.result(self.invoke("sessions", "--output", "json"))
+            _, explicit = self.result(self.invoke("sessions", "list", "--output", "json"))
+            self.assertEqual([s["id"] for s in bare["sessions"]], [sid])
+            self.assertEqual(bare["sessions"], explicit["sessions"])
+            code, text_out, _ = self.invoke("sessions", "list", "--output", "text")
+            self.assertEqual(code, 0)
+            self.assertIn(sid, text_out)
+
+            # `sessions show <id>` works in json and text, sanitizing private fields.
+            _, shown = self.result(self.invoke("sessions", "show", sid, "--output", "json"))
+            detail = shown["session"]
+            self.assertEqual(detail["id"], sid)
+            self.assertEqual(detail["workspace"], str(self.workspace))
+            self.assertEqual(detail["web_enabled"], True)
+            raw_json = json.dumps(shown)
+            self.assertNotIn("web_context", raw_json)
+            self.assertNotIn("hidden-web-context", raw_json)
+            self.assertNotIn("private attachment body", raw_json)
+            self.assertNotIn("secret-att", raw_json)
+            code, show_text, _ = self.invoke("sessions", "show", sid, "--output", "text")
+            self.assertEqual(code, 0)
+            self.assertIn(f"id: {sid}", show_text)
+
+            # `sessions delete <id>` respects POSIX SessionLease (exit 4 when busy).
+            with SessionLease(self.history.directory / f"{sid}.json"):
+                self.result(self.invoke("sessions", "delete", sid, "--output", "json"), 4, "FAILED")
+            # Delete succeeds when unlocked.
+            _, deleted = self.result(self.invoke("sessions", "delete", sid, "--output", "json"))
+            self.assertEqual(deleted["deleted_session_id"], sid)
+            self.assertFalse((self.history.directory / f"{sid}.json").exists())
+            # Showing or deleting missing session returns exit 2.
+            self.result(self.invoke("sessions", "show", sid), 2, "FAILED")
+            self.result(self.invoke("sessions", "delete", sid), 2, "FAILED")
+
+    def test_skills_management_without_api_key_and_preserves_disabled(self):
+        def make_skill(parent: Path, name: str, desc: str = "Helpful skill", body: str = "SKILL BODY") -> Path:
+            skill_dir = parent / name
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: {desc}\n---\n{body}\n",
+                encoding="utf-8",
+            )
+            return skill_dir
+
+        pkg_root = self.root / "skill-sources"
+        s_disabled = make_skill(pkg_root, "web-off", "Disabled by web", "OFF BODY")
+        s_global = make_skill(pkg_root, "code-review", "Review code", "REVIEW BODY")
+        s_project = make_skill(self.workspace / "local-skills", "repo-lint", "Lint repo", "LINT BODY")
+
+        # Simulate a Web user having imported a skill and left it explicitly disabled.
+        store = SkillStore(self.home)
+        store.import_skill(s_disabled, SkillScope.GLOBAL, self.workspace)
+
+        no_key_env = {"DAPHNIS_HOME": str(self.home), "PATH": os.environ["PATH"]}
+        with patch.dict(os.environ, no_key_env, clear=True):
+            # Add global skill -> defaults to on_demand.
+            _, added = self.result(self.invoke(
+                "skills", "add", str(s_global), "--workspace", str(self.workspace), "--output", "json",
+            ))
+            self.assertEqual(added["skill"]["id"], "global:code-review")
+            self.assertEqual(added["skill"]["state"], "on_demand")
+
+            # Add project skill with explicit state always.
+            _, added_proj = self.result(self.invoke(
+                "skills", "add", str(s_project), "--scope", "project", "--state", "always",
+                "--workspace", str(self.workspace), "--output", "json",
+            ))
+            self.assertEqual(added_proj["skill"]["id"], "project:repo-lint")
+            self.assertEqual(added_proj["skill"]["state"], "always")
+
+            # List skills: web-off stays disabled!
+            _, listed = self.result(self.invoke("skills", "list", "--workspace", str(self.workspace), "--output", "json"))
+            states = {item["id"]: item["state"] for item in listed["skills"]}
+            self.assertEqual(states, {
+                "global:web-off": "disabled",
+                "global:code-review": "on_demand",
+                "project:repo-lint": "always",
+            })
+            code, text_out, _ = self.invoke("skills", "list", "--workspace", str(self.workspace), "--output", "text")
+            self.assertEqual(code, 0)
+            self.assertIn("global:code-review\ton_demand", text_out)
+
+            # Set state & verify.
+            _, updated = self.result(self.invoke(
+                "skills", "set", "project:repo-lint", "on_demand", "--workspace", str(self.workspace), "--output", "json",
+            ))
+            self.assertEqual(updated["skill"]["state"], "on_demand")
+
+            # Duplicate add fails with exit 2.
+            self.result(self.invoke("skills", "add", str(s_global), "--workspace", str(self.workspace)), 2, "FAILED")
+
+            # Remove skill.
+            _, removed = self.result(self.invoke(
+                "skills", "remove", "project:repo-lint", "--workspace", str(self.workspace), "--output", "json",
+            ))
+            self.assertEqual(removed["removed_skill_id"], "project:repo-lint")
+
+        # Verify `daphnis run` sees on_demand skill (description only, not body) and skips disabled skill.
+        self.requests.clear()
+        self.result(self.run_cli("check skills prompt"))
+        req = self.requests[-1]
+        tool_names = {tool["function"]["name"] for tool in req["tools"]}
+        self.assertIn("read_skill", tool_names)
+        sys_prompt = req["messages"][0]["content"]
+        self.assertIn("global:code-review (on_demand)", sys_prompt)
+        self.assertNotIn("REVIEW BODY", sys_prompt)
+        self.assertNotIn("web-off", sys_prompt)
+        self.assertEqual(
+            {item.id: item.state for item in SkillStore(self.home).list(self.workspace)}["global:web-off"],
+            SkillState.DISABLED,
+        )
+
+    def test_mcp_management_without_api_key_locks_and_preserves_disabled(self):
+        demo = Path(__file__).with_name("mcp_demo_server.py").resolve()
+        store = MCPStore(self.home / "mcp.json")
+        store.write({
+            "web-off": MCPServerConfig("web-off", "disabled", {
+                "transport": "stdio", "command": sys.executable, "args": [str(demo), "."],
+            }),
+        })
+
+        no_key_env = {"DAPHNIS_HOME": str(self.home), "PATH": os.environ["PATH"]}
+        with patch.dict(os.environ, no_key_env, clear=True):
+            # Add stdio server with --command/--arg/--env -> defaults to global + on_demand.
+            _, added_stdio = self.result(self.invoke(
+                "mcp", "add", "demo", "--command", sys.executable, "--arg", str(demo), "--arg", ".",
+                "--cwd", ".", "--env", "DEMO_TOKEN=LOCAL_DEMO_TOKEN", "--description", "Local demo",
+                "--workspace", str(self.workspace), "--output", "json",
+            ))
+            self.assertEqual(added_stdio["server"]["id"], "global:demo")
+            self.assertEqual(added_stdio["server"]["state"], "on_demand")
+            self.assertEqual(added_stdio["server"]["options"]["env"], {"DEMO_TOKEN": "LOCAL_DEMO_TOKEN"})
+
+            # Add project stdio server using `-- cmd arg` syntax.
+            _, added_proj = self.result(self.invoke(
+                "mcp", "add", "projdemo", "--scope", "project", "--workspace", str(self.workspace),
+                "--output", "json", "--", sys.executable, str(demo), "--flag",
+            ))
+            self.assertEqual(added_proj["server"]["id"], "project:projdemo")
+            self.assertEqual(added_proj["server"]["state"], "on_demand")
+            self.assertEqual(added_proj["server"]["options"]["args"], [str(demo), "--flag"])
+
+            # Add streamable_http server.
+            _, added_http = self.result(self.invoke(
+                "mcp", "add", "remote", "--url", "https://example.com/mcp", "--auth-env", "REMOTE_TOKEN",
+                "--state", "always", "--output", "json",
+            ))
+            self.assertEqual(added_http["server"]["id"], "global:remote")
+            self.assertEqual(added_http["server"]["state"], "always")
+            self.assertEqual(added_http["server"]["options"]["auth"], {"type": "bearer", "env": "REMOTE_TOKEN"})
+
+            # Reject hardcoded credentials in args or URL query string.
+            self.result(self.invoke(
+                "mcp", "add", "bad1", "--url", "https://example.com/mcp?token=abc",
+            ), 2, "FAILED")
+            self.result(self.invoke(
+                "mcp", "add", "bad2", "--command", "python", "--arg=--api-key=secret",
+            ), 2, "FAILED")
+
+            # List for current workspace vs another workspace.
+            _, listed = self.result(self.invoke("mcp", "list", "--workspace", str(self.workspace), "--output", "json"))
+            self.assertEqual(
+                {item["id"]: item["state"] for item in listed["servers"]},
+                {
+                    "global:web-off": "disabled",
+                    "global:demo": "on_demand",
+                    "global:remote": "always",
+                    "project:projdemo": "on_demand",
+                },
+            )
+            other_ws = self.root / "other-ws"
+            other_ws.mkdir()
+            _, other_listed = self.result(self.invoke("mcp", "list", "--workspace", str(other_ws), "--output", "json"))
+            self.assertNotIn("project:projdemo", {item["id"] for item in other_listed["servers"]})
+
+            code, text_out, _ = self.invoke("mcp", "list", "--workspace", str(self.workspace), "--output", "text")
+            self.assertEqual(code, 0)
+            self.assertIn("global:demo\ton_demand\tstdio", text_out)
+
+            # Set state.
+            _, updated = self.result(self.invoke(
+                "mcp", "set", "project:projdemo", "always", "--workspace", str(self.workspace), "--output", "json",
+            ))
+            self.assertEqual(updated["server"]["state"], "always")
+
+            # Import from file defaults to on_demand and preserves existing disabled servers.
+            import_file = self.root / "import-mcp.json"
+            import_file.write_text(json.dumps({"servers": {
+                "imported": {"transport": "streamable_http", "url": "https://imported.example/mcp"},
+            }}), encoding="utf-8")
+            _, imported = self.result(self.invoke("mcp", "import", str(import_file), "--output", "json"))
+            self.assertEqual(len(imported["imported"]), 1)
+            self.assertEqual(imported["imported"][0]["id"], "global:imported")
+            self.assertEqual(imported["imported"][0]["state"], "on_demand")
+
+            # Importing a duplicate server fails without overwriting web-off's disabled state.
+            conflict_file = self.root / "conflict-mcp.json"
+            conflict_file.write_text(json.dumps({"servers": {
+                "web-off": {"transport": "streamable_http", "url": "https://other.example/mcp"},
+            }}), encoding="utf-8")
+            self.result(self.invoke("mcp", "import", str(conflict_file)), 2, "FAILED")
+            self.assertEqual(store.read()["web-off"].state, "disabled")
+
+            # SessionLease lock contention returns exit 4.
+            with SessionLease(store.path):
+                self.result(self.invoke("mcp", "set", "global:demo", "disabled"), 4, "FAILED")
+                self.result(self.invoke("mcp", "remove", "global:demo"), 4, "FAILED")
+
+            # Remove server.
+            _, removed = self.result(self.invoke(
+                "mcp", "remove", "project:projdemo", "--workspace", str(self.workspace), "--output", "json",
+            ))
+            self.assertEqual(removed["removed_server_id"], "project:projdemo")
+            self.assertNotIn("project:projdemo", {c.id for c in store.read().values()})
+            self.assertEqual(store.read()["web-off"].state, "disabled")
+
+            # Corrupted mcp.json reports explicit error (exit 2).
+            store.path.write_text("{invalid json", encoding="utf-8")
+            self.result(self.invoke("mcp", "list"), 2, "FAILED")
+
+    def test_open_operations_mcp_strict_backward_compatibility(self):
+        from daphnis.runtime import open_operations
+
+        demo = Path(__file__).with_name("mcp_demo_server.py").resolve()
+        (self.workspace / "stderr-exit").touch()
+        store = MCPStore(self.home / "mcp.json")
+        store.write({
+            "broken": MCPServerConfig("broken", "always", {
+                "transport": "stdio", "command": sys.executable, "args": [str(demo), "."],
+                "cwd": str(self.workspace),
+            }),
+        })
+
+        async def check():
+            # Default mcp_strict=None with interactive=False stays strict (backward compatible).
+            with self.assertRaisesRegex(RuntimeError, "Could not start MCP server"):
+                await open_operations(self.workspace, interactive=False)
+            # Explicit mcp_strict=False degrades on startup connection failure.
+            ops = await open_operations(self.workspace, interactive=False, mcp_strict=False)
+            await ops.close()
+            # Corrupted mcp.json still fails even when mcp_strict=False.
+            store.path.write_text("malformed", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Could not read saved MCP configuration"):
+                await open_operations(self.workspace, interactive=False, mcp_strict=False)
+
+        asyncio.run(check())
 
     def test_memory_store_flag_and_tool_path_isolation(self):
         from daphnis.runtime import open_operations

@@ -92,7 +92,7 @@ def _make_handler(state: _MockModelState):
             if latest_user == "inspect-and-write":
                 if last.get("role") == "tool":
                     self._send_sse([
-                        _sse_event({"role": "assistant", "content": "Tool workflow completed."}),
+                        _sse_event({"role": "assistant", "content": f"Tool workflow completed ({_TEST_API_KEY})."}),
                         _sse_event({}, "stop", usage),
                     ])
                     return
@@ -240,11 +240,88 @@ def verify_install(wheel: Path, expected_version: str, python_version: str = "3.
                 f"Unexpected --version output: {ver_res.stdout!r}",
             )
 
-            # 2. Initial sessions listing works before ~/.daphnis exists.
+            # 2. Offline management commands work BEFORE ~/.daphnis or API key exists.
             empty_sessions = _run([str(daphnis_bin), "sessions", "--output", "json"], cwd=workspace, env=base_env)
             _assert(empty_sessions.returncode == 0, f"sessions failed: {empty_sessions.stderr}")
             _, empty_data = _parse_jsonl(empty_sessions.stdout)
             _assert(empty_data["sessions"] == [], f"Expected empty sessions, got: {empty_data['sessions']}")
+
+            empty_sessions_list = _run([str(daphnis_bin), "sessions", "list", "--output", "json"], cwd=workspace, env=base_env)
+            _assert(empty_sessions_list.returncode == 0, f"sessions list failed: {empty_sessions_list.stderr}")
+
+            # Skills CLI management (default scope=global, state=on_demand; preserves disabled).
+            skill_src = root / "e2e-skill"
+            skill_src.mkdir()
+            (skill_src / "SKILL.md").write_text(
+                "---\nname: e2e-skill\ndescription: E2E skill check\n---\nSkill body\n",
+                encoding="utf-8",
+            )
+            skill_add = _run(
+                [str(daphnis_bin), "skills", "add", str(skill_src), "--workspace", str(workspace), "--output", "json"],
+                cwd=root,
+                env=base_env,
+            )
+            _assert(skill_add.returncode == 0, f"skills add failed: {skill_add.stdout}\n{skill_add.stderr}")
+            _, skill_add_data = _parse_jsonl(skill_add.stdout)
+            _assert(skill_add_data["skill"]["id"] == "global:e2e-skill", f"Unexpected skill: {skill_add_data}")
+            _assert(skill_add_data["skill"]["state"] == "on_demand", f"Expected default on_demand: {skill_add_data}")
+
+            skill_set = _run(
+                [str(daphnis_bin), "skills", "set", "global:e2e-skill", "disabled", "--workspace", str(workspace), "--output", "json"],
+                cwd=root,
+                env=base_env,
+            )
+            _assert(skill_set.returncode == 0, f"skills set failed: {skill_set.stderr}")
+            skill_list = _run(
+                [str(daphnis_bin), "skills", "list", "--workspace", str(workspace), "--output", "text"],
+                cwd=root,
+                env=base_env,
+            )
+            _assert(skill_list.returncode == 0 and "global:e2e-skill\tdisabled" in skill_list.stdout, f"Unexpected skills list: {skill_list.stdout!r}")
+            skill_rm = _run(
+                [str(daphnis_bin), "skills", "remove", "global:e2e-skill", "--workspace", str(workspace), "--output", "json"],
+                cwd=root,
+                env=base_env,
+            )
+            _assert(skill_rm.returncode == 0, f"skills remove failed: {skill_rm.stderr}")
+
+            # MCP CLI management (default scope=global, state=on_demand; import preserves disabled).
+            mcp_add = _run(
+                [str(daphnis_bin), "mcp", "add", "e2e-http", "--url", "https://example.com/mcp", "--output", "json"],
+                cwd=workspace,
+                env=base_env,
+            )
+            _assert(mcp_add.returncode == 0, f"mcp add failed: {mcp_add.stdout}\n{mcp_add.stderr}")
+            _, mcp_add_data = _parse_jsonl(mcp_add.stdout)
+            _assert(mcp_add_data["server"]["id"] == "global:e2e-http", f"Unexpected mcp add: {mcp_add_data}")
+            _assert(mcp_add_data["server"]["state"] == "on_demand", f"Expected default on_demand: {mcp_add_data}")
+
+            mcp_disable = _run(
+                [str(daphnis_bin), "mcp", "set", "global:e2e-http", "disabled", "--output", "json"],
+                cwd=workspace,
+                env=base_env,
+            )
+            _assert(mcp_disable.returncode == 0, f"mcp set failed: {mcp_disable.stderr}")
+
+            mcp_import_file = root / "mcp-import.json"
+            mcp_import_file.write_text(
+                json.dumps({"servers": {"e2e-broken": {"transport": "stdio", "command": "/nonexistent/mcp-bin"}}}),
+                encoding="utf-8",
+            )
+            mcp_imp = _run(
+                [str(daphnis_bin), "mcp", "import", str(mcp_import_file), "--state", "always", "--output", "json"],
+                cwd=workspace,
+                env=base_env,
+            )
+            _assert(mcp_imp.returncode == 0, f"mcp import failed: {mcp_imp.stdout}\n{mcp_imp.stderr}")
+            mcp_list = _run([str(daphnis_bin), "mcp", "list", "--output", "json"], cwd=workspace, env=base_env)
+            _assert(mcp_list.returncode == 0, f"mcp list failed: {mcp_list.stderr}")
+            _, mcp_list_data = _parse_jsonl(mcp_list.stdout)
+            mcp_states = {s["id"]: s["state"] for s in mcp_list_data["servers"]}
+            _assert(
+                mcp_states == {"global:e2e-http": "disabled", "global:e2e-broken": "always"},
+                f"Unexpected mcp states: {mcp_states}",
+            )
 
             # 3. Missing config gives clear error pointing to data dir .env with exit code 2.
             missing_cfg = _run([str(daphnis_bin), "run", "hello"], cwd=workspace, env=base_env)
@@ -252,7 +329,7 @@ def verify_install(wheel: Path, expected_version: str, python_version: str = "3.
             _, missing_data = _parse_jsonl(missing_cfg.stdout)
             _assert(str(home_dir / ".env") in (missing_data["error"] or ""), f"Missing env path hint: {missing_data}")
 
-            # 4. Configure DAPHNIS_HOME/.env and run streaming + tool calls.
+            # 4. Configure DAPHNIS_HOME/.env and run with v0.2.0 defaults (approval=full, mcp=on+degrade, web=on unpaid, -o).
             home_dir.mkdir(parents=True, exist_ok=True)
             env_file = home_dir / ".env"
             env_file.write_text(
@@ -266,8 +343,9 @@ def verify_install(wheel: Path, expected_version: str, python_version: str = "3.
                 encoding="utf-8",
             )
 
+            last_msg_path = root / "out" / "last-message.txt"
             run_res = _run(
-                [str(daphnis_bin), "run", "--workspace", ".", "--approval-mode", "full", "inspect-and-write"],
+                [str(daphnis_bin), "run", "--workspace", ".", "-o", str(last_msg_path), "inspect-and-write"],
                 cwd=workspace,
                 env=base_env,
             )
@@ -275,13 +353,72 @@ def verify_install(wheel: Path, expected_version: str, python_version: str = "3.
             records, run_data = _parse_jsonl(run_res.stdout)
             event_types = [record["type"] for record in records]
             _assert("cli.started" in event_types, f"Missing cli.started: {event_types}")
+            _assert("mcp.error" in event_types, f"Expected mcp.error for degraded broken always server: {event_types}")
             _assert("model.delta" in event_types, f"Missing model.delta: {event_types}")
             _assert("tool.finished" in event_types, f"Missing tool.finished: {event_types}")
-            _assert(run_data["output_text"] == "Tool workflow completed.", f"Unexpected output_text: {run_data}")
+            started_data = records[0]["data"]
+            _assert(started_data["approval_mode"] == "full", f"Expected default approval_mode=full: {started_data}")
+            _assert(started_data["mcp_enabled"] is True, f"Expected default mcp_enabled=True: {started_data}")
+            _assert(started_data["memory_enabled"] is False, f"Expected default memory_enabled=False: {started_data}")
+            _assert(started_data["web_enabled"] is True, f"Expected default web_enabled=True: {started_data}")
+            _assert(started_data["web_mode"] == "disabled", f"Expected web_mode=disabled: {started_data}")
+            _assert(started_data["web_paid"] is False, f"Expected default web_paid=False: {started_data}")
+            _assert(run_data["output_text"] == "Tool workflow completed ([REDACTED]).", f"Unexpected output_text: {run_data}")
+            _assert(last_msg_path.read_text(encoding="utf-8") == "Tool workflow completed ([REDACTED]).", "Bad -o content")
+            _assert(_TEST_API_KEY not in last_msg_path.read_text(encoding="utf-8"), "API key leaked into -o file")
             _assert(run_data["tool_calls"] == 2, f"Expected 2 tool calls, got {run_data['tool_calls']}")
             _assert((workspace / "created.txt").read_text(encoding="utf-8") == "written by daphnis\n", "File write failed")
             session_id = records[0]["session_id"]
             _assert(bool(session_id), "Expected non-empty session_id")
+
+            # Clean up broken MCP server and verify disabled server was preserved.
+            mcp_rm_broken = _run([str(daphnis_bin), "mcp", "remove", "global:e2e-broken", "--output", "json"], cwd=workspace, env=base_env)
+            _assert(mcp_rm_broken.returncode == 0, f"mcp remove failed: {mcp_rm_broken.stderr}")
+            mcp_rm_http = _run([str(daphnis_bin), "mcp", "remove", "global:e2e-http", "--output", "json"], cwd=workspace, env=base_env)
+            _assert(mcp_rm_http.returncode == 0, f"mcp remove failed: {mcp_rm_http.stderr}")
+
+            # 4b. --no-web persists on session and is preserved on resume without web flags.
+            no_web_res = _run(
+                [str(daphnis_bin), "run", "--workspace", ".", "--no-web", "hello"],
+                cwd=workspace,
+                env=base_env,
+            )
+            _assert(no_web_res.returncode == 0, f"--no-web run failed: {no_web_res.stderr}")
+            no_web_records, _ = _parse_jsonl(no_web_res.stdout)
+            no_web_sid = no_web_records[0]["session_id"]
+            _assert(no_web_records[0]["data"]["web_enabled"] is False, f"Expected web_enabled=False: {no_web_records[0]}")
+
+            resume_no_web = _run(
+                [str(daphnis_bin), "run", "--session", no_web_sid, "hello again"],
+                cwd=root,
+                env=base_env,
+            )
+            _assert(resume_no_web.returncode == 0, f"resume --no-web failed: {resume_no_web.stderr}")
+            resume_no_web_records, _ = _parse_jsonl(resume_no_web.stdout)
+            _assert(resume_no_web_records[0]["data"]["web_enabled"] is False, "Resumed session did not preserve web_enabled=False")
+
+            # 4c. sessions show and sessions delete work cleanly.
+            shown = _run([str(daphnis_bin), "sessions", "show", no_web_sid, "--output", "json"], cwd=root, env=base_env)
+            _assert(shown.returncode == 0, f"sessions show failed: {shown.stderr}")
+            _, shown_data = _parse_jsonl(shown.stdout)
+            _assert(shown_data["session"]["id"] == no_web_sid, f"Unexpected sessions show: {shown_data}")
+            _assert(shown_data["session"]["web_enabled"] is False, f"Unexpected web_enabled in show: {shown_data}")
+
+            deleted = _run([str(daphnis_bin), "sessions", "delete", no_web_sid, "--output", "json"], cwd=root, env=base_env)
+            _assert(deleted.returncode == 0, f"sessions delete failed: {deleted.stderr}")
+            _assert(not (home_dir / "sessions" / f"{no_web_sid}.json").exists(), "Deleted session still exists")
+
+            # 4d. Corrupted mcp.json fails explicitly when MCP is enabled, succeeds with --no-mcp.
+            mcp_json = home_dir / "mcp.json"
+            saved_mcp_bytes = mcp_json.read_bytes()
+            mcp_json.write_text("{corrupt", encoding="utf-8")
+            corrupt_run = _run([str(daphnis_bin), "run", "--workspace", ".", "hello"], cwd=workspace, env=base_env)
+            _assert(corrupt_run.returncode == 1, f"Expected exit 1 on corrupt mcp.json, got {corrupt_run.returncode}")
+            no_mcp_run = _run([str(daphnis_bin), "run", "--workspace", ".", "--no-mcp", "hello"], cwd=workspace, env=base_env)
+            _assert(no_mcp_run.returncode == 0, f"Expected --no-mcp to bypass corrupt mcp.json: {no_mcp_run.stderr}")
+            no_mcp_sid = _parse_jsonl(no_mcp_run.stdout)[0][0]["session_id"]
+            _run([str(daphnis_bin), "sessions", "delete", no_mcp_sid], cwd=root, env=base_env)
+            mcp_json.write_bytes(saved_mcp_bytes)
 
             # 5. Resume session from stdin with --output text.
             resume_res = _run(

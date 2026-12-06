@@ -15,14 +15,14 @@ CLI 发行版可独立安装与运行，无需克隆源码仓库、构建前端�
 
 ### 安装、升级与卸载
 
-从 [GitHub Releases](https://github.com/GilbertXD/Daphnis-Code/releases) 获取对应版本的 Wheel 文件（例如 `daphnis-0.1.0-py3-none-any.whl`）后安装：
+从 [GitHub Releases](https://github.com/GilbertXD/Daphnis-Code/releases) 获取对应版本的 Wheel 文件（例如 `daphnis-0.2.0-py3-none-any.whl`）后安装：
 
 ```sh
 # 从 GitHub Release URL 直接安装
-uv tool install --python 3.13 https://github.com/GilbertXD/Daphnis-Code/releases/download/v0.1.0/daphnis-0.1.0-py3-none-any.whl
+uv tool install --python 3.13 https://github.com/GilbertXD/Daphnis-Code/releases/download/v0.2.0/daphnis-0.2.0-py3-none-any.whl
 
 # 或从已下载的本地 Wheel 文件安装
-uv tool install --python 3.13 ./daphnis-0.1.0-py3-none-any.whl
+uv tool install --python 3.13 ./daphnis-0.2.0-py3-none-any.whl
 
 # 验证安装
 daphnis --version
@@ -33,7 +33,7 @@ daphnis --help
 
 ```sh
 # 升级到新版本 Wheel
-uv tool install --force --reinstall --python 3.13 ./daphnis-0.1.1-py3-none-any.whl
+uv tool install --force --reinstall --python 3.13 ./daphnis-0.2.0-py3-none-any.whl
 
 # 卸载 CLI（保留用户数据目录）
 uv tool uninstall daphnis
@@ -92,16 +92,24 @@ output_limit = 8192
 在任意项目目录下直接运行：
 
 ```sh
-# 在当前工作区执行一轮任务（纯文本输出）
-daphnis run --workspace . --output text "检查当前项目的目录结构和主要模块"
+# 在当前工作区执行一轮任务（纯文本输出），并将脱敏后的最终回复原子写入文件
+daphnis run --workspace . --output text -o /tmp/daphnis-last.txt "检查当前项目的目录结构和主要模块"
 
-# 查看已保存的会话
+# 查看、检查或删除已保存的会话（无需模型 API Key）
 daphnis sessions --output text
+daphnis sessions show SESSION_ID --output json
+daphnis sessions delete SESSION_ID --output json
 
-# 从标准输入继续已有会话
+# 管理本地 Skills 与 MCP（无需模型 API Key，新添加默认设为 on_demand）
+daphnis skills add ./my-skill --workspace . --output text
+daphnis skills list --workspace . --output text
+daphnis mcp add demo --url https://example.com/mcp --auth-env DEMO_TOKEN --output text
+daphnis mcp list --workspace . --output text
+
+# 从标准输入继续已有会话（未显式传联网参数时沿用该会话已保存设置）
 printf '%s\n' '接着检查单元测试' | daphnis run --session SESSION_ID --output text
 
-# 以 JSONL 协议流式输出（默认模式，供脚本或其他 Agent 调用）
+# 以 JSONL 协议流式输出（默认模式，供脚本、CSM 等 Agent 编排框架调用）
 daphnis run --workspace . "总结 README"
 ```
 
@@ -110,12 +118,12 @@ daphnis run --workspace . "总结 README"
 ## 功能介绍
 
 * **模型通信与流式输出**：内置 MiMo 与 DeepSeek 适配，支持流式增量输出、思考模式（`--thinking`）与自定义系统提示词（`--system`）。
-* **工作区代码工具与权限控制**：提供文件读写、文本替换、补丁应用、代码搜索和受限命令执行。支持 `--approval-mode {ask,auto,full}`（默认 `auto`）；CLI 为非交互模式，需审批的操作会自动拒绝，高危命令有硬编码拦截。
-* **会话持久化与恢复**：所有会话以原子写入 + POSIX 文件锁持久化在数据目录中，支持 `--session` 续接、失败重试（`--retry`）以及中断轮次的继续/终止（`--continue` / `--terminate`）。
+* **工作区代码工具与权限控制**：提供文件读写、文本替换、补丁应用、代码搜索和受限命令执行。支持 `--approval-mode {ask,auto,full}`；**CLI v0.2.0 起默认 `full`**（Web 客户端默认仍为 `auto`）。CLI 为非交互模式，需审批的操作会自动拒绝，高危命令有硬编码拦截。**注意：`full` 仅表示跳过工具审批确认，不等同于安全沙箱**；实际文件系统、网络与进程隔离由外部运行环境（如容器、VM 或受限 OS 用户）负责。
+* **会话持久化与管理**：所有会话以原子写入 + POSIX 文件锁持久化在数据目录中，支持 `--session` 续接、失败重试（`--retry`）、中断轮次恢复（`--continue` / `--terminate`），以及离线 `daphnis sessions [list] | show | delete` 管理命令。
 * **上下文压缩与历史回查**：支持超窗自动压缩与摘要检查点，同时保留历史检索能力。
-* **联网搜索与网页读取**：内置厂商原生联网搜索、Tavily 搜索与网页正文抓取能力。
-* **按需扩展能力**：通过 `--mcp` 启用 MCP 服务（`mcp.json` / `DAPHNIS_MCP_CONFIG`），通过 `--memory` 启用跨会话长期记忆，并自动支持数据目录和工作区内的本地 Skills。
-* **稳定子进程协议**：默认输出 CLI Protocol v1（JSONL），stdout 与日志严格隔离，自动脱敏环境变量和凭据，退出码与最终状态严格一致。详见 [CLI Protocol v1 参考](https://github.com/GilbertXD/Daphnis-Code/blob/main/docs/cli-protocol-v1.md)。
+* **联网搜索与网页读取**：内置厂商原生联网搜索、Tavily 搜索与网页正文抓取能力。CLI v0.2.0 起新会话默认开启联网（支持 `--web` / `--no-web`），但**付费联网搜索不会自动静默授权**，必须显式传入 `--allow-paid-web`；恢复已有 `--session` 且未显式指定联网参数时沿用会话原设置。
+* **按需扩展能力**：CLI v0.2.0 起默认开启 MCP 发现通道（保留 `--mcp` 兼容参数，支持 `--no-mcp` 关闭；启动连接失败会发出 `mcp.error` 并降级继续主任务，而 `mcp.json` 损坏或 `DAPHNIS_MCP_CONFIG` 导入失败会明确报错），提供离线 `daphnis skills` 与 `daphnis mcp` 管理命令（新添加项默认 `on_demand`，绝不覆盖已有 `disabled` 偏好）；长期记忆继续默认关闭（仅传 `--memory` 启用）。
+* **稳定子进程协议**：默认输出 CLI Protocol v1（JSONL），stdout 与日志严格隔离，支持 `-o / --output-last-message` 原子写出脱敏回复，自动脱敏环境变量和凭据，退出码与最终状态严格一致。详见 [CLI Protocol v1 参考](https://github.com/GilbertXD/Daphnis-Code/blob/main/docs/cli-protocol-v1.md)。
 
 ---
 

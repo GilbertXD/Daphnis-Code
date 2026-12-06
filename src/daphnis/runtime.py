@@ -43,6 +43,7 @@ async def open_operations(
     mcp_enabled: bool = True,
     memory_enabled: bool = True,
     on_open: Callable[[Operations], None] | None = None,
+    mcp_strict: bool | None = None,
 ) -> Operations:
     """Start a runtime from environment configuration and optional client overrides."""
     _load_environment()
@@ -74,6 +75,7 @@ async def open_operations(
         if on_open is not None:
             on_open(ops)
         if mcp_enabled:
+            strict = (not interactive) if mcp_strict is None else mcp_strict
             if config := os.getenv("DAPHNIS_MCP_CONFIG"):
                 try:
                     ops.import_mcp(Path(config).expanduser())
@@ -81,7 +83,9 @@ async def open_operations(
                     if not interactive:
                         raise RuntimeError("Could not import DAPHNIS_MCP_CONFIG.") from None
                     logger.warning("无法导入 DAPHNIS_MCP_CONFIG，请检查路径及 MCP JSON 配置格式。")
-            await ops.start_mcp(session_id=ops.initial_session_id, strict=not interactive)
+            if not interactive and app._mcp_config_error:
+                raise RuntimeError("Could not read saved MCP configuration.")
+            await ops.start_mcp(session_id=ops.initial_session_id, strict=strict)
     except BaseException:
         await app.close()
         raise
