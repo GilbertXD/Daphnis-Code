@@ -6,7 +6,40 @@ permissions:
   contents: read
 
 jobs:
-  checks:
+  core-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: "3.11"
+            experimental: false
+          - os: ubuntu-24.04
+            python: "3.13"
+            experimental: false
+          - os: macos-15
+            python: "3.11"
+            experimental: false
+          - os: macos-15
+            python: "3.13"
+            experimental: false
+          - os: macos-15-intel
+            python: "3.11"
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.17"
+      - run: uv sync --locked --python ${{ matrix.python }}
+      - run: uv run --locked python scripts/run_tests.py --suite core -v
+      - run: uv run --locked ruff check --no-cache .
+
+  web:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -15,6 +48,37 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           version: "0.12.17"
-      - run: uv sync --locked --python 3.11
-      - run: uv run --locked python -m unittest discover -s tests -v
-      - run: uv run --locked ruff check --no-cache .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: uv sync --locked --extra web --python 3.11
+      - run: uv run --locked --extra web python scripts/run_tests.py --suite web -v
+      - run: npm --prefix web ci
+      - run: npm --prefix web run build
+
+  package-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            experimental: false
+          - os: macos-15
+            experimental: false
+          - os: macos-15-intel
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.17"
+      - run: uv python install 3.13
+      - run: uv run --no-project --python 3.13 python scripts/build_cli_dist.py
+      - run: uv run --no-project --python 3.13 python scripts/verify_cli_dist.py
+      - run: uv run --no-project --python 3.13 python scripts/verify_cli_install.py --python 3.13

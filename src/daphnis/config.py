@@ -146,7 +146,14 @@ def environment_connections(
             if os.getenv(f"{prefix}_NATIVE_WEB_SEARCH") == "1":
                 connections[name]["web_native"] = True
     if not provider or not model_id or provider not in connections:
-        raise ValueError("请在 .env 配置 LLM_PROVIDER、LLM_MODEL 和对应的 Base URL。")
+        try:
+            env_path = daphnis_home() / ".env"
+        except ValueError:
+            env_path = Path("~/.daphnis/.env")
+        raise ValueError(
+            f"请在环境变量或 {env_path} 中配置 LLM_PROVIDER、LLM_MODEL 和对应的 Base URL"
+            "（例如 MIMO_BASE_URL、MIMO_API_KEY）。"
+        )
     return provider, model_id, connections
 
 

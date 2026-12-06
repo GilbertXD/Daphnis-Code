@@ -1783,3 +1783,54 @@ class WebTests(unittest.TestCase):
         self.assertEqual(failed["state"]["messages"], [
             *done["state"]["messages"], {"role": "user", "content": "force-error"},
         ])
+
+    def test_bridge_redacts_streamed_image_data_url(self):
+        raw = image_bytes("PNG", "red")
+        payload = b64encode(raw).decode("ascii")
+        frames = []
+
+        async def run():
+            def handler(request):
+                body = json.loads(request.content)
+                if body["messages"][0]["content"] == TITLE_PROMPT:
+                    return httpx.Response(200, json={"choices": [{
+                        "index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Inspect"},
+                    }]})
+                if not body.get("stream"):
+                    return httpx.Response(200, json={"choices": [{
+                        "index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Done"},
+                    }]})
+                pieces = ["Still visible. data:im", "age/png;base64," + payload[:13], payload[13:]]
+                stream = b"".join(chunk({"role": "assistant", "content": piece}) for piece in pieces)
+                stream += chunk({}, "stop") + b"data: [DONE]\n\n"
+                return httpx.Response(200, content=stream, headers={"Content-Type": "text/event-stream"})
+
+            app = Application(
+                workspace=self.workspace,
+                provider="mimo",
+                model_id="mimo-v2.6-flash",
+                history=self.history,
+                connections={"mimo": {"base_url": "https://model.test/v1", "transport": httpx.MockTransport(handler)}},
+            )
+            ops = Operations(app)
+            try:
+                from daphnis.attachments import ImageAttachmentInput
+
+                sid = ops.initial_session_id
+                await ops.send(
+                    "", attachments=[ImageAttachmentInput("screen.png", raw, "image/png")],
+                    stream=False, session_id=sid,
+                )
+                bridge = Bridge(ops, Redactor(()))
+                ops.subscribe("model.delta", lambda _: frames.append(bridge.frame(sid)))
+                bridge.start(sid, "Describe the previous image")
+                await bridge.runs[sid].task
+                visible = json.dumps([bridge.frame(sid), *frames])
+                self.assertTrue(frames)
+                self.assertIn("Still visible.", visible)
+                self.assertNotIn("base64", visible)
+                self.assertNotIn(payload, visible)
+            finally:
+                await ops.close()
+
+        asyncio.run(run())

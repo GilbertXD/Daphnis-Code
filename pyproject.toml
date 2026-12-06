@@ -3,12 +3,28 @@ name = "daphnis"
 version = "0.1.0"
 description = "Local coding agent with built-in model communication."
 readme = "README.md"
-requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11,<3.15"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development",
+]
 dependencies = [
     "google-re2>=1.1,<2",
     "httpx>=0.28.1",
     "httpx2>=2.16,<3",
     "jsonschema>=4.26.0",
+    "lxml>=5.3,<7",
     "mcp>=2,<3",
     "pillow>=12.3,<14",
     "python-dotenv>=1.2.4",
@@ -16,6 +32,11 @@ dependencies = [
     "trafilatura>=2.4.0",
     "uritemplate>=4.2,<5",
 ]
+
+[project.urls]
+Homepage = "https://github.com/GilbertXD/Daphnis-Code"
+Repository = "https://github.com/GilbertXD/Daphnis-Code"
+Issues = "https://github.com/GilbertXD/Daphnis-Code/issues"
 
 [project.optional-dependencies]
 web = [

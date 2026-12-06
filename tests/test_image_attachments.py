@@ -27,8 +27,6 @@ from daphnis.models import MODELS, ModelInfo, get_model
 from daphnis.models.image_budget import mimo_image_tokens
 from daphnis.session import Session
 from daphnis.token_budget import request_budget
-from daphnis.web.bridge import Bridge
-from daphnis.web.redaction import Redactor
 
 
 def image_upload(name="screen.png", fmt="PNG", color="red", size=(24, 16), **options):
@@ -385,7 +383,7 @@ class ImageOperationsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reopen_without_compaction_and_stream_echo_is_private(self):
         payload = b64encode(self.red.data).decode("ascii")
-        observed_urls, events, frames = [], [], []
+        observed_urls, events = [], []
 
         def handler(request):
             body = json.loads(request.content)
@@ -416,19 +414,16 @@ class ImageOperationsTests(unittest.IsolatedAsyncioTestCase):
 
         resumed = self.runtime(handler)
         resumed.restore_session(sid)
-        bridge = Bridge(resumed, Redactor(()))
         for name in ("model.request", "model.delta", "model.finished"):
             resumed.subscribe(name, events.append)
-        resumed.subscribe("model.delta", lambda _: frames.append(bridge.frame(sid)))
-        bridge.start(sid, "Describe the previous image")
-        await bridge.runs[sid].task
+        second = await resumed.send("Describe the previous image", stream=True, session_id=sid)
+        self.assertEqual(second.status, TurnStatus.COMPLETED, second.error)
         self.assertEqual(observed_urls, [[image_url(self.red)], [image_url(self.red)]])
         self.assertEqual(len(resumed.message_snapshot(sid)), 4)
-        visible = json.dumps([self.saved(sid), bridge.frame(sid), *frames, *(event.data for event in events)])
+        visible = json.dumps([self.saved(sid), *(event.data for event in events)])
         self.assertIn("Still visible.", visible)
         self.assertNotIn("base64", visible)
         self.assertNotIn(payload, visible)
-        self.assertTrue(frames)
         self.assertEqual([message["role"] for message in resumed.message_snapshot(sid)], ["user", "assistant"] * 2)
 
     async def test_persistence_failure_http_failure_cancel_and_corrupt_snapshot(self):

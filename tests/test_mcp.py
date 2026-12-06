@@ -1,4 +1,5 @@
 import asyncio
+import importlib.util
 import json
 import os
 import re
@@ -895,6 +896,7 @@ asyncio.run(main())
                 with self.assertRaises(ProcessLookupError):
                     os.kill(backup_pid, 0)
 
+    @unittest.skipUnless(importlib.util.find_spec("uvicorn") is not None, "requires uvicorn (web extra)")
     @patch("daphnis.mcp._HTTP_HEALTH_INTERVAL", 0.1)
     async def test_streamable_http_auth_and_lifecycle(self):
         import socket

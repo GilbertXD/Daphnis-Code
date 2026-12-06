@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta
@@ -173,6 +174,30 @@ class CLITests(unittest.TestCase):
 
     def run_cli(self, *args, **kwargs):
         return self.invoke("run", "--workspace", str(self.workspace), *args, **kwargs)
+
+    def test_help_and_version_output_plain_text(self):
+        pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        expected_version = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+        for flag in ("--version", "-V"):
+            with self.subTest(flag=flag):
+                code, output, stderr = self.invoke(flag)
+                self.assertEqual((code, output, stderr), (0, f"daphnis {expected_version}\n", ""))
+        for argv, needle in (
+            (("--help",), "usage: daphnis"),
+            (("run", "--help"), "usage: daphnis run"),
+            (("sessions", "--help"), "usage: daphnis sessions"),
+        ):
+            with self.subTest(argv=argv):
+                code, output, stderr = self.invoke(*argv)
+                self.assertEqual((code, stderr), (0, ""))
+                self.assertTrue(output.startswith(needle), output)
+                self.assertFalse(output.lstrip().startswith("{"))
+
+    def test_missing_configuration_reports_data_dir_env_path(self):
+        with patch.dict(os.environ, {"DAPHNIS_HOME": str(self.home), "PATH": os.environ["PATH"]}, clear=True):
+            _, data = self.result(self.run_cli("prompt"), 2, "FAILED")
+        self.assertIn(str(self.home / ".env"), data["error"])
+        self.assertIn("LLM_PROVIDER", data["error"])
 
     def test_argument_validation_and_error_output(self):
         invalid = (

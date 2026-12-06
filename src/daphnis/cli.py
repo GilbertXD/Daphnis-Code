@@ -13,10 +13,10 @@ import sys
 from collections.abc import Callable, Coroutine
 from dataclasses import asdict
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, TypeVar
 
+from . import __version__
 from .agent import TurnStatus, assistant_text
 from .attachments import ATTACHMENT_TOOLS
 from .errors import ValidationError
@@ -30,10 +30,7 @@ from .tools import ApprovalMode
 from .turn_state import RecoveryAction, RecoveryKind
 
 PROTOCOL_VERSION = "1"
-try:
-    DAPHNIS_VERSION = version("daphnis")
-except PackageNotFoundError:
-    DAPHNIS_VERSION = "0.1.0"
+DAPHNIS_VERSION = __version__
 
 _FORMATS = ("jsonl", "json", "text")
 _EVENT_NAMES = (
@@ -53,8 +50,16 @@ _PUBLIC_FIELDS = {"protocol_version", "daphnis_version", "status", "provider", "
 _T = TypeVar("_T")
 
 
-class HelpRequested(Exception):
-    """Carry parser help to the selected output format."""
+class PlainTextRequested(Exception):
+    """Carry human-readable help or version text directly to stdout."""
+
+
+class _VersionAction(argparse.Action):
+    def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings=option_strings, dest=dest, default=default, nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        raise PlainTextRequested(f"{parser.prog} {DAPHNIS_VERSION}\n")
 
 
 class Parser(argparse.ArgumentParser):
@@ -62,11 +67,12 @@ class Parser(argparse.ArgumentParser):
         raise ValueError(message)
 
     def print_help(self, file=None):
-        raise HelpRequested(self.format_help())
+        raise PlainTextRequested(self.format_help())
 
 
 def _parser() -> Parser:
     parser = Parser(prog="daphnis", description="Run the local Daphnis agent on demand.", allow_abbrev=False)
+    parser.add_argument("-V", "--version", action=_VersionAction, help="Show the Daphnis version and exit.")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Run or recover one turn.", allow_abbrev=False)
     run.add_argument("prompt", nargs="?", help="Prompt text or - to read standard input.")
@@ -484,8 +490,8 @@ async def _run_process(argv: list[str], protocol: Protocol) -> dict:
         if args.mcp:
             protocol.redact_mcp_credentials(ops)
         result = await stop.run(_run_turn(args, prompt, ops, protocol), cancel_turn)
-    except HelpRequested as exc:
-        result = _result("COMPLETED", 0, output_text=str(exc))
+    except PlainTextRequested:
+        raise
     except (SessionBusyError, SessionConflictError) as exc:
         result = _result(exit_code=4, error=str(exc))
     except (OSError, KeyError, TypeError, ValueError, ValidationError) as exc:
@@ -531,7 +537,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         logging.basicConfig(stream=sys.stderr, force=True)
         protocol = Protocol(stdout, _requested_output(argv))
-        result = asyncio.run(_run_process(argv, protocol))
+        try:
+            result = asyncio.run(_run_process(argv, protocol))
+        except PlainTextRequested as exc:
+            protocol.write(str(exc))
+            if protocol.write_failed:
+                if stdout is sys.__stdout__:
+                    try:
+                        with open(os.devnull, "wb") as sink:
+                            os.dup2(sink.fileno(), stdout.fileno())
+                    except OSError:
+                        pass
+                return 1
+            return 0
         protocol.refresh_secrets()
         protocol.emit("cli.result", result, protocol.session_id, protocol.turn_id)
         if protocol.write_failed:

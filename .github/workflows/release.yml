@@ -1,0 +1,192 @@
+name: Release CLI
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          EXPECTED="${TAG#v}"
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9._-]*)?$ ]]; then
+            echo "Invalid release tag format: ${TAG}" >&2
+            exit 1
+          fi
+          ACTUAL="$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')"
+          if [[ "${ACTUAL}" != "${EXPECTED}" ]]; then
+            echo "Tag version (${EXPECTED}) does not match pyproject.toml (${ACTUAL})." >&2
+            exit 1
+          fi
+          echo "version=${ACTUAL}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+  test-core-cli:
+    needs: verify-version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: "3.11"
+            experimental: false
+          - os: ubuntu-24.04
+            python: "3.13"
+            experimental: false
+          - os: macos-15
+            python: "3.11"
+            experimental: false
+          - os: macos-15
+            python: "3.13"
+            experimental: false
+          - os: macos-15-intel
+            python: "3.11"
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.17"
+      - run: uv sync --locked --python ${{ matrix.python }}
+      - run: uv run --locked python scripts/run_tests.py --suite core -v
+      - run: uv run --locked ruff check --no-cache .
+
+  build-and-verify:
+    needs: [verify-version, test-core-cli]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.17"
+      - run: uv python install 3.13
+      - run: uv run --no-project --python 3.13 python scripts/build_cli_dist.py
+      - env:
+          EXPECTED_VERSION: ${{ needs.verify-version.outputs.version }}
+        run: uv run --no-project --python 3.13 python scripts/verify_cli_dist.py --expected-version "${EXPECTED_VERSION}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-dist
+          path: |
+            dist/daphnis-*.whl
+            dist/daphnis-*.tar.gz
+          if-no-files-found: error
+
+  verify-install:
+    needs: [verify-version, build-and-verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: "3.11"
+            experimental: false
+          - os: ubuntu-24.04
+            python: "3.13"
+            experimental: false
+          - os: macos-15
+            python: "3.13"
+            experimental: false
+          - os: macos-15-intel
+            python: "3.11"
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.17"
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-dist
+          path: dist
+      - run: uv python install ${{ matrix.python }}
+      - env:
+          EXPECTED_VERSION: ${{ needs.verify-version.outputs.version }}
+          PY_VERSION: ${{ matrix.python }}
+        run: uv run --no-project --python "${PY_VERSION}" python scripts/verify_cli_install.py --expected-version "${EXPECTED_VERSION}" --python "${PY_VERSION}"
+
+  publish-release:
+    needs: [verify-version, verify-install]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-dist
+          path: dist
+      - name: Generate SHA256 checksums
+        env:
+          VER: ${{ needs.verify-version.outputs.version }}
+        shell: bash
+        run: |
+          cd dist
+          sha256sum "daphnis-${VER}-py3-none-any.whl" "daphnis-${VER}.tar.gz" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify-version.outputs.tag }}
+          VER: ${{ needs.verify-version.outputs.version }}
+        shell: bash
+        run: |
+          WHL="daphnis-${VER}-py3-none-any.whl"
+          SDIST="daphnis-${VER}.tar.gz"
+          python3 - <<'PY' > release-notes.md
+          import os, textwrap
+
+          tag = os.environ["TAG"]
+          ver = os.environ["VER"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          whl = f"daphnis-{ver}-py3-none-any.whl"
+          print(textwrap.dedent(f"""\
+              ## Daphnis CLI {tag}
+
+              Standalone CLI release of Daphnis (CLI + Agent core only; excludes Web client and server).
+
+              ### Install
+
+              ```sh
+              uv tool install --python 3.13 https://github.com/{repo}/releases/download/{tag}/{whl}
+              daphnis --version
+              ```
+
+              ### Verify checksum
+
+              ```sh
+              sha256sum -c SHA256SUMS.txt
+              ```
+
+              Supported platforms: macOS (ARM64) and Linux (x86_64), Python 3.11-3.14."""))
+          PY
+          gh release create "${TAG}" \
+            "dist/${WHL}" \
+            "dist/${SDIST}" \
+            "dist/SHA256SUMS.txt" \
+            --title "Daphnis CLI ${TAG}" \
+            --notes-file release-notes.md
