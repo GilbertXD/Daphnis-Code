@@ -2,7 +2,6 @@
 
 import argparse
 import os
-import secrets
 from pathlib import Path
 
 import uvicorn
@@ -31,8 +30,6 @@ def main() -> None:
     if not (args.assets / "index.html").is_file():
         parser.error("请先运行 npm --prefix web ci 和 npm --prefix web run build。")
 
-    token = secrets.token_urlsafe(32)
-
     async def open_bridge():
         try:
             ops = await open_operations(
@@ -40,15 +37,14 @@ def main() -> None:
             )
         except Exception as exc:  # noqa: BLE001 - Avoid leaking configuration in startup logs.
             raise RuntimeError(f"Daphnis 无法启动（{type(exc).__name__}），请检查服务端配置。") from None
-        redactor = Redactor([
-            token,
-            *(os.getenv(f"{name.upper()}_API_KEY", "") for name in PROVIDERS),
-        ])
-        print(f"Daphnis Web  http://127.0.0.1:{args.port}\n访问令牌  {token}", flush=True)
+        redactor = Redactor(
+            os.getenv(f"{name}_API_KEY", "") for name in (*map(str.upper, PROVIDERS), "TAVILY")
+        )
+        print(f"Daphnis Web  http://127.0.0.1:{args.port}", flush=True)
         return Bridge(ops, redactor)
 
     uvicorn.run(
-        create_app(open_bridge, token=token, port=args.port, assets=args.assets),
+        create_app(open_bridge, port=args.port, assets=args.assets),
         host="127.0.0.1", port=args.port, access_log=False, proxy_headers=False,
         ws="websockets-sansio", ws_max_size=1024, ws_per_message_deflate=False,
     )

@@ -23,7 +23,6 @@ class MemoryWebTests(unittest.TestCase):
         assets = root / "assets"
         assets.mkdir()
         (assets / "index.html").write_text("<!doctype html>")
-        token = "web-token-123"
         secret = "sk-websecret999999"
 
         async def open_bridge():
@@ -44,13 +43,11 @@ class MemoryWebTests(unittest.TestCase):
             )
             return Bridge(Operations(app), WebRedactor([secret]))
 
-        web_app = create_app(open_bridge, token=token, port=8765, assets=assets)
+        web_app = create_app(open_bridge, port=8765, assets=assets)
         headers = {
             "Host": "127.0.0.1:8765",
             "Origin": "http://127.0.0.1:8765",
-            "Authorization": f"Bearer {token}",
         }
-        ws_headers = {"Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:8765"}
 
         def cmd(client: TestClient, action: str, session_id: str, **fields):
             res = client.post("/api/command", headers=headers, json={"action": action, "session_id": session_id, **fields})
@@ -58,8 +55,7 @@ class MemoryWebTests(unittest.TestCase):
             return res.json()
 
         client = self.enterContext(TestClient(web_app, base_url="http://127.0.0.1:8765"))
-        with client.websocket_connect("/api/events", headers=ws_headers) as sock_a:
-            sock_a.send_text(token)
+        with client.websocket_connect("/api/events", headers=headers) as sock_a:
             initial = sock_a.receive_json()
             session_a = initial["session_id"]
             self.assertEqual(initial["state"]["memories"], [])
@@ -69,8 +65,7 @@ class MemoryWebTests(unittest.TestCase):
             project_b = (frame.get("state") or frame["shared"])["projects"][0]["id"]
             session_b = cmd(client, "project_open", session_a, project_id=project_b)["session_id"]
 
-            with client.websocket_connect(f"/api/events?session_id={session_b}", headers=ws_headers) as sock_b:
-                sock_b.send_text(token)
+            with client.websocket_connect(f"/api/events?session_id={session_b}", headers=headers) as sock_b:
                 self.assertEqual(sock_b.receive_json()["state"]["memories"], [])
 
                 # Global memory appears in both workspaces; secret is redacted.
@@ -88,14 +83,12 @@ class MemoryWebTests(unittest.TestCase):
                 client, "memory_save", session_a,
                 id=None, scope="project", title="构建步骤", content="先跑 npm run build", tags=["web"],
             )
-            with client.websocket_connect(f"/api/events?session_id={session_a}", headers=ws_headers) as check_a:
-                check_a.send_text(token)
+            with client.websocket_connect(f"/api/events?session_id={session_a}", headers=headers) as check_a:
                 mems_a = check_a.receive_json()["state"]["memories"]
             self.assertEqual({item["scope"] for item in mems_a}, {"project", "global"})
             proj_entry = next(item for item in mems_a if item["scope"] == "project")
 
-            with client.websocket_connect(f"/api/events?session_id={session_b}", headers=ws_headers) as check_b2:
-                check_b2.send_text(token)
+            with client.websocket_connect(f"/api/events?session_id={session_b}", headers=headers) as check_b2:
                 self.assertEqual([item["scope"] for item in check_b2.receive_json()["state"]["memories"]], ["global"])
 
             # Update in place & delete.
@@ -103,12 +96,10 @@ class MemoryWebTests(unittest.TestCase):
                 client, "memory_save", session_a,
                 id=proj_entry["id"], scope="project", title="构建步骤", content="已更新构建说明", tags=["web", "ci"],
             )
-            with client.websocket_connect(f"/api/events?session_id={session_a}", headers=ws_headers) as edited:
-                edited.send_text(token)
+            with client.websocket_connect(f"/api/events?session_id={session_a}", headers=headers) as edited:
                 items = edited.receive_json()["state"]["memories"]
                 updated = next(item for item in items if item["id"] == proj_entry["id"])
                 self.assertEqual(updated["content"], "已更新构建说明")
             cmd(client, "memory_remove", session_a, id=proj_entry["id"], scope="project")
-            with client.websocket_connect(f"/api/events?session_id={session_a}", headers=ws_headers) as check_a2:
-                check_a2.send_text(token)
+            with client.websocket_connect(f"/api/events?session_id={session_a}", headers=headers) as check_a2:
                 self.assertEqual([item["scope"] for item in check_a2.receive_json()["state"]["memories"]], ["global"])

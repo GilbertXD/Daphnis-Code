@@ -134,6 +134,9 @@ class Application:
         history: History | None = None,
         catalog: Sequence[ModelInfo] = MODELS,
         interactive: bool = False,
+        auto_title: bool = True,
+        mcp_enabled: bool = True,
+        memory_enabled: bool = True,
         # Accepted for compatibility while HTTP observation is disabled.
         observe_model_io: bool = False,
         max_primary_requests: int = 20,
@@ -167,10 +170,12 @@ class Application:
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
         self._history = history if history is not None else History()
-        self._memory = MemoryStore(self._history.directory.parent / "memory")
+        self._memory = MemoryStore(self._history.directory.parent / "memory") if memory_enabled else None
         self._skills = SkillStore(self._history.directory.parent)
         self._mcp_store = MCPStore(self._history.directory.parent / "mcp.json")
         self._interactive = interactive
+        self._auto_title = auto_title
+        self._mcp_enabled = mcp_enabled
         self._request_limits = {
             "max_primary_requests": max_primary_requests,
             "max_maintenance_requests": max_maintenance_requests,
@@ -185,10 +190,12 @@ class Application:
         self._output_limits = dict(output_limits or {})
         self._trusted_tools: set[tuple[str, str]] = set()
         self._mcp: dict[str, MCPConnection] = {}
+        self._mcp_config_error = False
         try:
-            self._mcp_configs = self._mcp_store.read()
+            self._mcp_configs = self._mcp_store.read() if mcp_enabled else {}
         except (OSError, TypeError, ValueError):
             self._mcp_configs = {}
+            self._mcp_config_error = True
             logger.warning("无法读取已保存的 MCP 配置，请检查 mcp.json。")
         self._mcp_starts: dict[str, asyncio.Task[MCPConnection]] = {}
         self._mcp_waiters: dict[asyncio.Task[MCPConnection], int] = {}
@@ -346,6 +353,8 @@ class Application:
 
     def _ensure_mcp_idle(self) -> None:
         self._ensure_open()
+        if not self._mcp_enabled:
+            raise RuntimeError("MCP is disabled.")
         if self._mcp_update is not None:
             raise RuntimeError("请等待 MCP 更新完成。")
         if self._active_tasks():
@@ -600,7 +609,11 @@ class Application:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def _ensure_always_mcp(self, workspace: Path) -> None:
+    async def _ensure_always_mcp(self, workspace: Path, *, strict: bool = False) -> None:
+        if not self._mcp_enabled:
+            return
+        if strict and self._mcp_config_error:
+            raise RuntimeError("Could not read saved MCP configuration.")
         if self._mcp_update is not None:
             await asyncio.shield(self._mcp_update)
         for config in self._workspace_mcp(workspace):
@@ -609,6 +622,8 @@ class Application:
             try:
                 await self._ensure_mcp_connection(config, source="startup")
             except (OSError, RuntimeError, TypeError, ValueError):
+                if strict:
+                    raise RuntimeError(f"Could not start MCP server {config.id!r}.") from None
                 logger.warning("无法连接 MCP 服务 %s，可在管理界面重试。", config.id)
 
     async def _activate_mcp(self, session_id: str, server_id: str) -> dict[str, Any]:
@@ -699,7 +714,7 @@ class Application:
         return create_tools(
             approval=self._request_approval,
             question=self._request_question,
-            activate_mcp=self._activate_mcp,
+            activate_mcp=self._activate_mcp if self._mcp_enabled else None,
             mcp_unverified=self._mcp_unverified,
             mcp_state_paths=tuple(
                 path for config_path in (self._mcp_store.path, self._mcp_store.attempts_path)
@@ -709,7 +724,7 @@ class Application:
             redactor=self._history_redactor,
             search_excluded_directory=self._history.directory,
             attachment_store=self._history.attachments,
-            memory_directory=self._memory.directory,
+            memory_directory=self._history.directory.parent / "memory",
             skill_state_paths=(self._skills.state_path, self._skills.lock_path),
             connections=(
                 server
@@ -862,6 +877,8 @@ class Application:
         return True
 
     async def _request_question(self, request: QuestionRequest) -> Answers:
+        if not self._interactive:
+            raise ToolError("question_unavailable", "No interactive recipient is available for this question.")
         runtime = self._runtimes.get(request.session_id)
         if self._closed or runtime is None or not self.events.has_subscribers("tool.question_requested"):
             raise ToolError("question_unavailable", "No interactive recipient is available for this question.")
@@ -1037,7 +1054,7 @@ class Application:
                             ) else None
                         ),
                     )
-                    if result.status is TurnStatus.COMPLETED and title_source is not None:
+                    if self._auto_title and result.status is TurnStatus.COMPLETED and title_source is not None:
                         await self._name_session(runtime, agent, session, title_source, lease=lease)
                 except asyncio.CancelledError:
                     # Reported usage can extend beyond the last saved message boundary.

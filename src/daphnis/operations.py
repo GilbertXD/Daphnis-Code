@@ -297,7 +297,8 @@ class Operations:
     def list_memories(self, session_id: str) -> tuple[MemoryEntry, ...]:
         """List global and current-workspace long-term memories."""
         workspace = Path(self._runtime(session_id).session.workspace)
-        return self._app._memory.list_all(workspace, redactor=self._app._history_redactor)
+        memory = self._app._memory
+        return memory.list_all(workspace, redactor=self._app._history_redactor) if memory else ()
 
     async def save_memory(
         self,
@@ -309,11 +310,13 @@ class Operations:
         entry_id: str | None = None,
         session_id: str,
     ) -> MemoryEntry:
+        if (memory := self._app._memory) is None:
+            raise RuntimeError("Long-term memory is disabled.")
         if scope not in ("global", "project"):
             raise ValueError("记忆作用域须为 global 或 project。")
         workspace = Path(self._runtime(session_id).session.workspace)
         try:
-            return await self._app._memory.write_entry(
+            return await memory.write_entry(
                 workspace,
                 scope=scope,
                 title=title,
@@ -326,11 +329,13 @@ class Operations:
             raise ValueError(str(exc)) from None
 
     async def remove_memory(self, entry_id: str, scope: str, *, session_id: str) -> None:
+        if (memory := self._app._memory) is None:
+            raise RuntimeError("Long-term memory is disabled.")
         if scope not in ("global", "project"):
             raise ValueError("记忆作用域须为 global 或 project。")
         workspace = Path(self._runtime(session_id).session.workspace)
         try:
-            await self._app._memory.delete_entry(workspace, scope=scope, entry_id=entry_id)
+            await memory.delete_entry(workspace, scope=scope, entry_id=entry_id)
         except MemoryNotFoundError as exc:
             raise ValueError(str(exc)) from None
 
@@ -390,13 +395,15 @@ class Operations:
 
     def managed_mcp(self, session_id: str | None = None) -> tuple[MCPServerConfig, ...]:
         workspace = self._runtime(session_id or self.initial_session_id).session.workspace
+        if not self._app._mcp_enabled:
+            return ()
         return tuple(config for config in self._app._mcp_store.read().values() if config.applies_to(workspace))
 
     def mcp_retry_blocks(self, session_id: str) -> dict[str, str]:
         return self._app._mcp_retry_blocks(self._runtime(session_id).session)
 
-    async def start_mcp(self, *, session_id: str) -> None:
-        await self._app._ensure_always_mcp(self._runtime(session_id).session.workspace)
+    async def start_mcp(self, *, session_id: str, strict: bool = False) -> None:
+        await self._app._ensure_always_mcp(self._runtime(session_id).session.workspace, strict=strict)
 
     def _managed_mcp_key(self, server: str, session_id: str | None) -> str:
         workspace = self._runtime(session_id or self.initial_session_id).session.workspace

@@ -358,7 +358,7 @@ export type Command = (
   mcp_resource_catalog?: ResourceCatalog; mcp_resource_preview?: ResourceDraft[]
 }>
 
-export function useConnection(token: string) {
+export function useConnection() {
   const [view, setView] = useState<View | null>(null)
   const [connected, setConnected] = useState(false)
   const [error, setError] = useState('')
@@ -377,7 +377,6 @@ export function useConnection(token: string) {
     setView(null)
     setConnected(false)
     setError('')
-    if (!token) return
     function connect() {
       const url = new URL('/api/events', location.href)
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -386,7 +385,6 @@ export function useConnection(token: string) {
       const ws = new WebSocket(url)
       socket.current = ws
       ws.onopen = () => {
-        ws.send(token)
         if (selected.current !== initialSelection) ws.send(JSON.stringify({ session_id: selected.current }))
       }
       ws.onmessage = ({ data }) => {
@@ -414,14 +412,10 @@ export function useConnection(token: string) {
           return { ...frame, state, events }
         })
       }
-      ws.onclose = ({ code }) => {
+      ws.onclose = () => {
         if (disposed) return
         setConnected(false)
-        if (code === 4401) {
-          setView(null)
-          setError('访问令牌无效。请使用当前 Daphnis 服务打印的令牌。')
-          return
-        }
+        setError((current) => current || '连接中断，正在重新连接本地 Agent。')
         retry = window.setTimeout(connect, delay)
         delay = Math.min(delay * 2, 5000)
       }
@@ -433,7 +427,7 @@ export function useConnection(token: string) {
       socket.current?.close()
       socket.current = null
     }
-  }, [token])
+  }, [])
 
   const command: Command = async (action, fields = {}) => {
     if (!connected || !view || view.session_id !== selected.current) throw new Error('连接中断，请等待重新连接。')
@@ -443,10 +437,7 @@ export function useConnection(token: string) {
     try {
       response = await fetch(action === 'send_attachments' ? '/api/attachments/send' : '/api/command', {
         method: 'POST',
-        headers: {
-          Authorization: 'Bearer ' + token,
-          ...(multipart ? {} : { 'Content-Type': 'application/json' }),
-        },
+        headers: multipart ? undefined : { 'Content-Type': 'application/json' },
         body: multipart ? fields : JSON.stringify({ action, session_id: view.session_id, ...fields }),
       })
     } catch {
@@ -471,12 +462,11 @@ export function useConnection(token: string) {
       session_id: sessionId, message_index: String(messageIndex), attachment_id: attachmentId,
     })
     const response = await fetch(`/api/attachments/${kind}?` + query, {
-      headers: { Authorization: 'Bearer ' + token },
       mode: 'same-origin', redirect: 'error', cache: 'no-store', signal,
     })
     if (!response.ok) throw new Error(kind === 'image' ? '图片不可用' : '文档不可用')
     return response.blob()
-  }, [token])
+  }, [])
   const loadImage: LoadAttachment = useCallback((...args) => loadAttachment('image', ...args), [loadAttachment])
   const loadDocument: LoadAttachment = useCallback((...args) => loadAttachment('document', ...args), [loadAttachment])
   return { view, connected, error, command, loadImage, loadDocument }

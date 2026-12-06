@@ -4,7 +4,78 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from daphnis.config import environment_context_options, load_context_options
+from daphnis.config import (
+    daphnis_home,
+    environment_context_options,
+    load_context_options,
+)
+from daphnis.history import History
+from daphnis.runtime import _load_environment
+
+
+class DataDirectoryTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir()
+        self.enterContext(patch("pathlib.Path.home", return_value=self.home))
+        self.enterContext(patch("daphnis.runtime.Path.cwd", return_value=self.workspace))
+
+    def test_default_and_expanded_override(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(daphnis_home(), self.home / ".daphnis")
+            self.assertEqual(History().directory, self.home / ".daphnis" / "sessions")
+        with patch.dict(os.environ, {"HOME": str(self.home), "DAPHNIS_HOME": "~/state/../other"}, clear=True):
+            self.assertEqual(daphnis_home(), self.home / "other")
+            self.assertEqual(History().directory, self.home / "other" / "sessions")
+
+    def test_invalid_overrides(self):
+        file = self.root / "file"
+        file.touch()
+        for value in ("", " ", str(file)):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {"DAPHNIS_HOME": value}, clear=True),
+                self.assertRaisesRegex(ValueError, "DAPHNIS_HOME"),
+            ):
+                daphnis_home()
+        with (
+            patch("daphnis.config.os.getenv", return_value="with\0nul"),
+            self.assertRaisesRegex(ValueError, "DAPHNIS_HOME"),
+        ):
+            daphnis_home()
+
+    def test_discovers_home_config_and_honors_explicit_config(self):
+        (self.home / "config.toml").write_text("[compaction]\nrecent_tokens = 256\n", encoding="utf-8")
+        other = self.workspace / "config.toml"
+        other.write_text("[compaction]\nrecent_tokens = 512\n", encoding="utf-8")
+        with patch.dict(os.environ, {"DAPHNIS_HOME": str(self.home)}, clear=True):
+            self.assertEqual(environment_context_options()["compaction_settings"].recent_tokens, 256)
+            os.environ["DAPHNIS_CONFIG"] = str(other)
+            self.assertEqual(environment_context_options()["compaction_settings"].recent_tokens, 512)
+
+    def test_dotenv_precedence_and_workspace_isolation(self):
+        default = self.home / ".daphnis"
+        default.mkdir()
+        settings = "LLM_PROVIDER=mimo\nLLM_MODEL=home-model\n"
+        for directory in (default, self.home):
+            (directory / ".env").write_text(settings, encoding="utf-8")
+        (self.workspace / ".env").write_text(
+            "LLM_MODEL=workspace-model\nDAPHNIS_HOME=/workspace-only\nWORKSPACE_SETTING=available\n",
+            encoding="utf-8",
+        )
+        for explicit in (True, False):
+            env = {"LLM_PROVIDER": "deepseek"}
+            if explicit:
+                env["DAPHNIS_HOME"] = str(self.home)
+            with self.subTest(explicit=explicit), patch.dict(os.environ, env, clear=True):
+                _load_environment()
+                self.assertEqual(os.environ["LLM_PROVIDER"], "deepseek")
+                self.assertEqual(os.environ["LLM_MODEL"], "home-model")
+                self.assertEqual(os.getenv("WORKSPACE_SETTING"), None if explicit else "available")
+                self.assertEqual(os.getenv("DAPHNIS_HOME"), str(self.home) if explicit else None)
 
 
 class ContextConfigTests(unittest.TestCase):

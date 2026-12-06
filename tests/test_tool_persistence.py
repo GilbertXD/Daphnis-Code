@@ -119,7 +119,7 @@ class ToolPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_question_cancel_clears_pending_request_and_uses_running_recovery(self):
         self.question_call()
-        ops = self.application()
+        ops = self.application(interactive=True)
         sid = ops.initial_session_id
         requests = asyncio.Queue()
         ops.subscribe("tool.question_requested", requests.put_nowait)

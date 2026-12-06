@@ -14,6 +14,7 @@ from typing import Self, TypeVar
 
 from .attachments import AttachmentBatch, AttachmentStore
 from .compaction import CompactionCheckpoint
+from .config import daphnis_home
 from .errors import ValidationError
 from .messages import Messages
 from .project import Project, validate_project_id
@@ -120,7 +121,7 @@ class SessionScan:
 class History:
     def __init__(self, directory: str | Path | None = None) -> None:
         location = (
-            Path.home() / ".daphnis" / "sessions"
+            daphnis_home() / "sessions"
             if directory is None
             else Path(directory)
         )

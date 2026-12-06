@@ -15,6 +15,22 @@ from .models.tokenizer import verified_tokenizer
 _DEEPSEEK_V4_PRO_TOKENIZER_SHA256 = "8f9f37ca37fdc4f5fd36d5cf4d3b0e8392edb4e894fd10cc0d70b4957c8633cf"
 
 
+def daphnis_home() -> Path:
+    """Resolve the application data directory independently of the workspace."""
+    value = os.getenv("DAPHNIS_HOME")
+    if value is None:
+        return (Path.home() / ".daphnis").resolve()
+    if not value.strip() or "\0" in value:
+        raise ValueError("DAPHNIS_HOME must name a directory.")
+    try:
+        path = Path(value).expanduser().resolve()
+        if path.exists() and not path.is_dir():
+            raise ValueError("DAPHNIS_HOME must name a directory.")
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("DAPHNIS_HOME could not be resolved.") from exc
+    return path
+
+
 def environment_catalog() -> tuple[ModelInfo, ...]:
     path = os.getenv("DEEPSEEK_V4_PRO_TOKENIZER")
     if not path:
@@ -102,13 +118,20 @@ def load_context_options(
 def environment_context_options() -> dict[str, Any]:
     catalog = environment_catalog()
     path = os.getenv("DAPHNIS_CONFIG")
-    return load_context_options(Path(path).expanduser(), catalog=catalog) if path else {"catalog": catalog}
+    if path is not None:
+        return load_context_options(Path(path).expanduser(), catalog=catalog)
+    default = daphnis_home() / "config.toml"
+    return load_context_options(default, catalog=catalog) if default.is_file() else {"catalog": catalog}
 
 
-def environment_connections() -> tuple[str, str, dict[str, dict[str, Any]]]:
+def environment_connections(
+    *, provider: str | None = None, model_id: str | None = None,
+) -> tuple[str, str, dict[str, dict[str, Any]]]:
     """Read the current environment; provider profiles never share keys."""
-    provider = os.getenv("LLM_PROVIDER", "")
-    model_id = os.getenv("LLM_MODEL", "")
+    if provider is None:
+        provider = os.getenv("LLM_PROVIDER", "")
+    if model_id is None:
+        model_id = os.getenv("LLM_MODEL", "")
     if provider and provider not in PROVIDERS:
         raise ValueError(f"LLM_PROVIDER 须为 {' 或 '.join(PROVIDERS)}。")
     connections = {}

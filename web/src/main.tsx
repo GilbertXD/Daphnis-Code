@@ -1,6 +1,6 @@
 import type { WebSettings } from './protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AttachmentLabels, MAX_FILES, MAX_TOTAL, isImageFile, readFiles } from './attachments'
 import type { DraftAttachment } from './attachments'
@@ -16,7 +16,6 @@ import { SkillsManager } from './skills'
 import { collectTools, DataBlock, Transcript } from './transcript'
 import './style.css'
 
-const tokenKey = 'daphnis.access'
 const modelKey = (model: Model) => JSON.stringify([model.provider, model.id])
 const thinkingLabel = (mode: string | null) => mode === 'off' ? '关闭' : mode === 'on' ? '开启' : mode || '默认'
 const approvalModes = [
@@ -439,9 +438,10 @@ type Modal = { action: 'project' } | { action: 'options' | SettingAction; sessio
 
 const attachmentKey = (file: DraftAttachment) => file.kind === 'document' ? `${file.id}:${file.readingMode}` : file.id
 
-function Workspace({ view, connected, command, loadImage, loadDocument }: {
+function Workspace({ view, connected, error, command, loadImage, loadDocument }: {
   view: View
   connected: boolean
+  error: string
   command: Command
   loadImage: LoadAttachment
   loadDocument: LoadAttachment
@@ -657,7 +657,7 @@ function Workspace({ view, connected, command, loadImage, loadDocument }: {
     <header className="topbar">
       <h1>{sessionTitle(state.session)}</h1>
       <span className={`connection ${connected ? '' : 'offline'}`} role="status">
-        <span aria-hidden="true" />{connected ? status.compacting ? '压缩上下文' : status.running ? '运行中' : '已连接' : '重新连接中'}
+        <span aria-hidden="true" />{connected ? status.compacting ? '压缩上下文' : status.running ? '运行中' : '已连接' : error || '重新连接中'}
       </span>
     </header>
     <Sidebar projects={state.projects} sessions={sessions} selected={id} disabled={navigationDisabled} visible={sidebar}
@@ -903,33 +903,14 @@ function Workspace({ view, connected, command, loadImage, loadDocument }: {
 }
 
 function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(tokenKey) ?? '')
-  const [entry, setEntry] = useState('')
-  const { view, connected, error, command, loadImage, loadDocument } = useConnection(token)
-  function login(event: FormEvent) {
-    event.preventDefault()
-    const value = entry.trim()
-    if (!value) return
-    sessionStorage.setItem(tokenKey, value)
-    setToken(value)
-    setEntry('')
-  }
+  const { view, connected, error, command, loadImage, loadDocument } = useConnection()
 
-  if (view) return <Workspace view={view} connected={connected} command={command}
+  if (view) return <Workspace view={view} connected={connected} error={error} command={command}
     loadImage={loadImage} loadDocument={loadDocument} />
   return <main className="access">
     <section className="access-card">
-      <p className="eyebrow">DAPHNIS / LOCAL WORKSPACE</p>
       <h1>Daphnis</h1>
-      {token && !error ? <><p role="status">正在连接本地 Agent…</p>
-        <button onClick={() => { sessionStorage.removeItem(tokenKey); setToken('') }}>更换令牌</button>
-      </> : <form onSubmit={login}>
-        <p>输入启动终端中显示的访问令牌。</p>
-        {error && <p role="alert">{error}</p>}
-        <label className="field">访问令牌<input type="password" autoFocus autoComplete="off"
-          value={entry} onChange={(event) => setEntry(event.currentTarget.value)} required /></label>
-        <button className="primary" type="submit">连接 Agent</button>
-      </form>}
+      {error ? <p role="alert">{error}</p> : <p role="status">正在连接本地 Agent…</p>}
     </section>
   </main>
 }

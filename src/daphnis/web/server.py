@@ -1,8 +1,7 @@
-"""Authenticated, same-origin HTTP commands and WebSocket observations."""
+"""Loopback-only, same-origin HTTP commands and WebSocket observations."""
 
 import asyncio
 import json
-import secrets
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -586,22 +585,29 @@ async def _prompt_response(bridge, action, session, args):
     return JSONResponse(response)
 
 
-def create_app(open_bridge, *, token: str, port: int, assets: Path):
-    host = f"127.0.0.1:{port}"
-    origin = f"http://{host}"
+def create_app(open_bridge, *, port: int, assets: Path, host: str = "127.0.0.1"):
+    if host != "127.0.0.1":
+        raise ValueError("Daphnis Web requires the loopback host 127.0.0.1.")
+    authority = f"{host}:{port}"
+    origin = f"http://{authority}"
     discovery = RegistryDiscovery()
+    headers = {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": (
+            f"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
+            f"connect-src 'self' ws://{authority}; base-uri 'none'; frame-ancestors 'none'; "
+            "form-action 'none'"
+        ),
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    }
 
     def trusted(headers):
-        return headers.get("host") == host and headers.get("origin") == origin
-
-    def authenticated(candidate):
-        return isinstance(candidate, str) and secrets.compare_digest(
-            token.encode(), candidate.encode(errors="replace")
+        return (
+            headers.getlist("host") == [authority]
+            and headers.getlist("origin") == [origin]
+            and headers.getlist("sec-fetch-site") in ([], ["same-origin"])
         )
-
-    def bearer_authenticated(headers):
-        scheme, _, candidate = headers.get("authorization", "").partition(" ")
-        return scheme.lower() == "bearer" and authenticated(candidate)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -615,8 +621,6 @@ def create_app(open_bridge, *, token: str, port: int, assets: Path):
     async def command(request: Request):
         if not trusted(request.headers):
             return JSONResponse({"error": "请求来源不受信任。"}, 403)
-        if not bearer_authenticated(request.headers):
-            return JSONResponse({"error": "访问令牌无效。"}, 401)
         bridge = request.app.state.bridge
         try:
             if request.url.path == _ATTACHMENT_PATH and request.headers.get("content-type", "").partition(";")[0].lower() == "multipart/form-data":
@@ -663,10 +667,8 @@ def create_app(open_bridge, *, token: str, port: int, assets: Path):
         document = request.url.path == _DOCUMENT_PATH
         label = "文档" if document else "图片"
         headers = request.headers
-        if headers.get("origin", origin) != origin or headers.get("sec-fetch-site", "same-origin") != "same-origin":
+        if headers.getlist("origin") not in ([], [origin]) or headers.getlist("sec-fetch-site") != ["same-origin"]:
             return JSONResponse({"error": "请求来源不受信任。"}, 403)
-        if not bearer_authenticated(headers):
-            return JSONResponse({"error": "访问令牌无效。"}, 401)
         params = request.query_params
         if (
             len(params.multi_items()) != 3 or params.keys() != {"session_id", "message_index", "attachment_id"}
@@ -691,16 +693,9 @@ def create_app(open_bridge, *, token: str, port: int, assets: Path):
         if not trusted(socket.headers):
             await socket.close(1008)
             return
-        await socket.accept()
+        await socket.accept(headers=[(name.lower().encode(), value.encode()) for name, value in headers.items()])
         reader = watcher = None
         try:
-            try:
-                candidate = await asyncio.wait_for(socket.receive_text(), timeout=5)
-            except (TimeoutError, KeyError):
-                candidate = None
-            if not authenticated(candidate):
-                await socket.close(4401)
-                return
             bridge = socket.app.state.bridge
             def select(requested):
                 if requested and len(requested) <= 255:
@@ -780,19 +775,11 @@ def create_app(open_bridge, *, token: str, port: int, assets: Path):
     )
 
     async def security_headers(request, call_next):
-        if request.headers.get("host") != host:
-            return JSONResponse({"error": "无效的 Host。"}, 403)
-        response = await call_next(request)
-        response.headers.update({
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": (
-                f"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
-                f"connect-src 'self' ws://{host}; base-uri 'none'; frame-ancestors 'none'; "
-                "form-action 'none'"
-            ),
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-        })
+        if request.headers.getlist("host") == [authority]:
+            response = await call_next(request)
+        else:
+            response = JSONResponse({"error": "无效的 Host。"}, 403)
+        response.headers.update(headers)
         return response
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=security_headers)

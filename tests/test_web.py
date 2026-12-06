@@ -32,7 +32,6 @@ from daphnis.web.redaction import Redactor
 from daphnis.web.server import create_app
 
 ORIGIN = "http://127.0.0.1:8765"
-ACCESS = "test-web-access-credential"
 API_KEY = "test-model-key-with-distinct-fragments"
 
 
@@ -229,14 +228,15 @@ class WebTests(unittest.TestCase):
                 history=self.history, connections=connections, interactive=True,
                 tavily_api_key="test-tavily-key",
             ))
-            self.bridge = Bridge(ops, Redactor((ACCESS, API_KEY)))
+            self.bridge = Bridge(ops, Redactor((API_KEY,)))
             return self.bridge
 
+        (root / "index.html").write_text("<h1>Daphnis</h1>", encoding="utf-8")
         self.client = self.enterContext(TestClient(
-            create_app(open_bridge, token=ACCESS, port=8765, assets=root),
+            create_app(open_bridge, port=8765, assets=root),
             base_url=ORIGIN,
         ))
-        self.headers = {"Origin": ORIGIN, "Authorization": "Bearer " + ACCESS}
+        self.headers = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
 
     def command(self, action, session_id, expected=200, **args):
         response = self.client.post("/api/command", headers=self.headers, json={
@@ -256,7 +256,6 @@ class WebTests(unittest.TestCase):
 
     def snapshot(self, session_id=None):
         with self.socket(self.selected_session if session_id is None else session_id) as socket:
-            socket.send_text(ACCESS)
             return socket.receive_json()
 
     def wait_for(self, condition, session_id=None):
@@ -325,7 +324,6 @@ class WebTests(unittest.TestCase):
         other_session = self.command("project_open", session, project_id=project)["session_id"]
 
         with self.socket(other_session) as socket:
-            socket.send_text(ACCESS)
             self.assertEqual(socket.receive_json()["state"]["skills"], [])
             self.command("skill_import", session, source="review", scope="global")
             update = socket.receive_json()
@@ -615,30 +613,61 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.snapshot(other)["state"]["web"]["mode"], "disabled")
         self.assertEqual(self.snapshot(sid)["state"]["web"]["mode"], "tavily")
 
+    def test_static_host_and_security_headers(self):
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("<h1>Daphnis</h1>", response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+        self.assertIn("connect-src 'self' ws://127.0.0.1:8765", response.headers["content-security-policy"])
+        for path in ("/", "/does-not-exist.js"):
+            rejected = self.client.get(path, headers={"Host": "other.test"})
+            self.assertEqual(rejected.status_code, 403)
+            self.assertIn("frame-ancestors 'none'", rejected.headers["content-security-policy"])
+        missing = self.client.get("/does-not-exist.js")
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn("frame-ancestors 'none'", missing.headers["content-security-policy"])
+
     def test_access_session_and_configuration(self):
-        with (
-            self.assertRaises(WebSocketDisconnect),
-            self.client.websocket_connect(ORIGIN.replace("http:", "ws:") + "/api/events", headers={"Origin": "https://other.test"}),
+        with self.assertRaisesRegex(ValueError, "loopback"):
+            create_app(None, host="0.0.0.0", port=8765, assets=self.workspace)
+        url = ORIGIN.replace("http:", "ws:") + "/api/events"
+        for headers in (
+            {},
+            {"Origin": "https://other.test"},
+            {"Origin": ORIGIN, "Host": "other.test"},
+            {"Origin": ORIGIN, "Sec-Fetch-Site": "cross-site"},
         ):
-            pass
-        with self.client.websocket_connect(ORIGIN.replace("http:", "ws:") + "/api/events", headers={"Origin": ORIGIN}) as socket:
-            socket.send_text("wrong")
-            with self.assertRaises(WebSocketDisconnect) as error:
-                socket.receive_json()
-            self.assertEqual(error.exception.code, 4401)
+            with (
+                self.subTest(headers=headers),
+                self.assertRaises(WebSocketDisconnect),
+                self.client.websocket_connect(url, headers=headers),
+            ):
+                self.fail("Invalid WebSocket was accepted.")
+        with self.socket() as socket:
+            self.assertTrue(socket.receive_json()["session_id"])
+            self.assertIn(b"frame-ancestors 'none'", dict(socket.extra_headers)[b"content-security-policy"])
         frame = self.snapshot()
         first = frame["session_id"]
         self.assertIn("write_file", frame["state"]["all_tools"])
         self.assertIn("write_file", frame["state"]["enabled_tools"])
         command = {"action": "new", "session_id": first}
-        self.assertEqual(self.client.post("/api/command", headers={"Origin": ORIGIN}, json=command).status_code, 401)
-        self.assertEqual(self.client.post("/api/command", headers={**self.headers, "Origin": "https://other.test"},
-                                          json=command).status_code, 403)
-        self.assertEqual(self.client.post("/api/command", headers={**self.headers, "Host": "other.test"},
-                                          json=command).status_code, 403)
+        for path in ("/api/command", "/api/attachments/send"):
+            for headers in (
+                {},
+                {**self.headers, "Origin": "https://other.test"},
+                {**self.headers, "Host": "other.test"},
+                {**self.headers, "Sec-Fetch-Site": "cross-site"},
+            ):
+                with self.subTest(path=path, headers=headers):
+                    response = self.client.post(path, headers=headers, json=command)
+                    self.assertEqual(response.status_code, 403)
+                    self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])
+        self.assertEqual(self.client.post("/api/command", headers={"Origin": ORIGIN}, json={
+            "action": "set_approval_mode", "session_id": first, "mode": "auto",
+        }).status_code, 200)
         self.assertEqual(frame["state"]["approval_mode"], "auto")
         with self.client.websocket_connect(ORIGIN.replace("http:", "ws:") + "/api/events", headers={"Origin": ORIGIN}) as socket:
-            socket.send_text(ACCESS)
             socket.receive_json()
             for mode in ("ask", "auto"):
                 self.command("set_approval_mode", first, mode=mode)
@@ -963,7 +992,6 @@ class WebTests(unittest.TestCase):
 
         with self.socket(a) as tab_a, self.socket(a) as tab_b:
             for tab in (tab_a, tab_b):
-                tab.send_text(ACCESS)
                 self.assertEqual(tab.receive_json()["session_id"], a)
             b = self.command("new", a)["session_id"]
             tab_b.send_json({"session_id": b})
@@ -1382,8 +1410,8 @@ class WebTests(unittest.TestCase):
 
         path = "/api/attachments/image"
         query = {"session_id": session, "message_index": 0, "attachment_id": items[0].id}
-        same_origin = {"Authorization": "Bearer " + ACCESS, "Sec-Fetch-Site": "same-origin"}
-        self.assertEqual(self.client.get(path, params=query).status_code, 401)
+        same_origin = {"Sec-Fetch-Site": "same-origin"}
+        self.assertEqual(self.client.get(path, params=query).status_code, 403)
         self.assertEqual(self.client.get(path, params=query, headers={**same_origin, "Host": "other.test"}).status_code, 403)
         self.assertEqual(self.client.get(path, params=query, headers={**same_origin, "Origin": "https://other.test"}).status_code, 403)
         self.assertEqual(self.client.get(path, params=query, headers={**same_origin, "Sec-Fetch-Site": "cross-site"}).status_code, 403)
@@ -1524,7 +1552,7 @@ class WebTests(unittest.TestCase):
 
         query = {"session_id": session, "message_index": 0, "attachment_id": doc["id"]}
         endpoint = "/api/attachments/document"
-        self.assertEqual(self.client.get(endpoint, params=query).status_code, 401)
+        self.assertEqual(self.client.get(endpoint, params=query).status_code, 403)
         self.assertEqual(self.client.get(endpoint, params=query, headers={**self.headers, "Origin": "https://other.test"}).status_code, 403)
         response = self.client.get(endpoint, params=query, headers=self.headers)
         self.assertEqual(response.content, upload.data)
