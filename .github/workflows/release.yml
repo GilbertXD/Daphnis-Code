@@ -188,5 +188,7 @@ jobs:
             "dist/${WHL}" \
             "dist/${SDIST}" \
             "dist/SHA256SUMS.txt" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
             --title "Daphnis CLI ${TAG}" \
             --notes-file release-notes.md
